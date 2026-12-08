@@ -13,7 +13,7 @@
 
     <template v-if="!collapsed">
       <div class="sidebar-search">
-        <input v-model="filterText" class="input-field" placeholder="Quick filter (名称 / IP / 协议)..." />
+        <input v-model="filterText" class="input-field" placeholder="Quick filter (名称 / IP / 协议 / 备注)..." />
       </div>
 
       <div class="sidebar-tree">
@@ -36,10 +36,11 @@
               v-for="sess in group.sessions"
               :key="sess.id"
               class="tree-item"
+              :title="sessionTooltip(sess)"
               @dblclick="$emit('connect-session', sess)"
             >
               <div class="tree-item-main">
-                <span class="proto-pill" :class="sess.protocol">{{ sess.protocol }}</span>
+                <span class="proto-pill" :class="sess.protocol" style="margin-top: 2px">{{ sess.protocol }}</span>
                 <div class="tree-item-text">
                   <div class="tree-item-name">
                     {{ sess.name }}
@@ -47,6 +48,7 @@
                     <span v-if="sess.encoding === 'gbk'" class="mini-tag">GBK</span>
                   </div>
                   <div class="tree-item-host">{{ sess.username ? sess.username + '@' : '' }}{{ sess.host }}:{{ sess.port }}</div>
+                  <div v-if="sess.notes" class="tree-item-notes">📝 {{ sess.notes }}</div>
                 </div>
               </div>
               <div class="tree-item-actions" @click.stop>
@@ -72,10 +74,11 @@
               v-for="sess in ungroupedSessions"
               :key="sess.id"
               class="tree-item"
+              :title="sessionTooltip(sess)"
               @dblclick="$emit('connect-session', sess)"
             >
               <div class="tree-item-main">
-                <span class="proto-pill" :class="sess.protocol">{{ sess.protocol }}</span>
+                <span class="proto-pill" :class="sess.protocol" style="margin-top: 2px">{{ sess.protocol }}</span>
                 <div class="tree-item-text">
                   <div class="tree-item-name">
                     {{ sess.name }}
@@ -83,6 +86,7 @@
                     <span v-if="sess.encoding === 'gbk'" class="mini-tag">GBK</span>
                   </div>
                   <div class="tree-item-host">{{ sess.username ? sess.username + '@' : '' }}{{ sess.host }}:{{ sess.port }}</div>
+                  <div v-if="sess.notes" class="tree-item-notes">📝 {{ sess.notes }}</div>
                 </div>
               </div>
               <div class="tree-item-actions" @click.stop>
@@ -142,6 +146,12 @@ function toggleGroup(groupId: number) {
   }
 }
 
+function sessionTooltip(s: DeviceSession): string {
+  const parts = [`${s.name} (${s.protocol.toUpperCase()} ${s.username ? s.username + '@' : ''}${s.host}:${s.port})`];
+  if (s.notes) parts.push(`备注: ${s.notes}`);
+  return parts.join('\n');
+}
+
 const filteredSessions = computed(() => {
   const q = filterText.value.trim().toLowerCase();
   if (!q) return props.sessions;
@@ -150,7 +160,8 @@ const filteredSessions = computed(() => {
       s.name.toLowerCase().includes(q) ||
       s.host.toLowerCase().includes(q) ||
       s.protocol.toLowerCase().includes(q) ||
-      s.username.toLowerCase().includes(q),
+      s.username.toLowerCase().includes(q) ||
+      (s.notes && s.notes.toLowerCase().includes(q)),
   );
 });
 

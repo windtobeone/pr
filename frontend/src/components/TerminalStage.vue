@@ -1,5 +1,5 @@
 <template>
-  <section class="stage-wrapper">
+  <section class="stage-wrapper" style="position: relative">
     <!-- MultiExec Command Broadcast Bar -->
     <div v-if="multiExecEnabled" class="multiexec-bar">
       <span class="multiexec-title">📡 MultiExec 广播</span>
@@ -53,13 +53,12 @@
             v-for="tab in tabsInPane(paneIdx)"
             :key="tab.tabId"
             class="term-tab"
-            :class="{ active: activeTabByPane[paneIdx] === tab.tabId }"
+            :class="{ active: activeTabForPane(paneIdx)?.tabId === tab.tabId }"
+            :title="tabTooltip(tab)"
             @click="selectTab(paneIdx, tab.tabId)"
           >
             <span class="status-dot" :class="tab.state"></span>
-            <span class="tab-title" :title="`${tab.protocol.toUpperCase()} ${tab.host}:${tab.port}`">
-              {{ tab.title }}
-            </span>
+            <span class="tab-title">{{ tab.title }}</span>
             <button
               v-if="visiblePaneCount > 1"
               class="tab-close"
@@ -68,18 +67,73 @@
             >
               ⇄
             </button>
-            <button class="tab-close" title="关闭标签页" @click.stop="$emit('close-tab', tab.tabId)">✕</button>
+            <button class="tab-close" title="关闭标签页 (Alt+W)" @click.stop="$emit('close-tab', tab.tabId)">✕</button>
           </div>
+        </div>
+
+        <!-- Active Tab Info Bar (with Notes + Quick Tools) -->
+        <div v-if="activeTabForPane(paneIdx)" class="pane-infobar">
+          <div class="pane-infobar-left">
+            <span class="proto-pill" :class="activeTabForPane(paneIdx)!.protocol">
+              {{ activeTabForPane(paneIdx)!.protocol }}
+            </span>
+            <span>{{ activeTabForPane(paneIdx)!.host }}:{{ activeTabForPane(paneIdx)!.port }}</span>
+            <span class="mini-tag">{{ activeTabForPane(paneIdx)!.encoding.toUpperCase() }}</span>
+            <span v-if="activeTabForPane(paneIdx)!.legacySsh" class="mini-tag">Legacy</span>
+            <span
+              v-if="activeTabForPane(paneIdx)!.notes"
+              class="pane-infobar-notes"
+              :title="activeTabForPane(paneIdx)!.notes"
+            >
+              📝 {{ activeTabForPane(paneIdx)!.notes }}
+            </span>
+          </div>
+          <div class="pane-infobar-actions">
+            <button class="icon-btn" title="终端内搜索 (Ctrl+Shift+F)" @click="togglePaneSearch(paneIdx)">🔍</button>
+            <button
+              class="icon-btn"
+              title="清空本地终端缓冲 (Ctrl+Shift+K)"
+              @click="clearActivePane(paneIdx)"
+            >
+              🧹
+            </button>
+            <button class="icon-btn" title="缩小字号 (Ctrl+-)" @click="changeFont(-1)">A-</button>
+            <span style="font-size: 10.5px; color: var(--text-muted); min-width: 34px; text-align: center">
+              {{ terminalPrefs.fontSize }}px
+            </span>
+            <button class="icon-btn" title="放大字号 (Ctrl+=)" @click="changeFont(1)">A+</button>
+          </div>
+        </div>
+
+        <!-- Inline Terminal Search Bar -->
+        <div v-if="searchOpenByPane[paneIdx] && activeTabForPane(paneIdx)" class="term-search-bar">
+          <input
+            v-model="searchQueryByPane[paneIdx]"
+            class="input-field"
+            style="max-width: 240px; padding: 3px 8px; font-size: 12px"
+            placeholder="搜索终端输出..."
+            @keydown.enter.exact.prevent="runSearch(paneIdx, 'next')"
+            @keydown.shift.enter.prevent="runSearch(paneIdx, 'prev')"
+            @keydown.esc="closeSearch(paneIdx)"
+          />
+          <button class="btn btn-sm" @click="runSearch(paneIdx, 'prev')">上一个</button>
+          <button class="btn btn-sm" @click="runSearch(paneIdx, 'next')">下一个</button>
+          <button class="icon-btn" @click="closeSearch(paneIdx)">✕</button>
         </div>
 
         <div :id="`pane-slot-${paneIdx}`" class="pane-viewport">
           <div v-if="tabsInPane(paneIdx).length === 0" class="pane-empty">
             <div style="font-size: 24px">🖥️</div>
             <div>双击左侧设备或点击顶部 QuickConn 在此分屏打开终端</div>
+            <div style="font-size: 11px">
+              快捷键: 选中即复制 / 智能 Ctrl+C / Ctrl+V 粘贴 / Ctrl+滚轮 调字号 / Ctrl+Shift+F 搜索
+            </div>
           </div>
         </div>
       </div>
     </div>
+
+    <div v-if="hudNotice" class="hud-toast">{{ hudNotice }}</div>
 
     <!-- Persistent Terminal Instances Teleported to Active Pane Slots -->
     <template v-for="tab in tabs" :key="tab.tabId">
@@ -91,6 +145,8 @@
           @state-change="(id, state) => $emit('tab-state-change', id, state)"
           @user-input="handlePaneUserInput"
           @focus-tab="() => $emit('focus-pane', effectivePane(tab))"
+          @toggle-search="handleToggleSearchFromTab"
+          @notice="showHudNotice"
         />
       </Teleport>
     </template>
@@ -98,9 +154,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import TerminalPane from './TerminalPane.vue';
 import type { OpenTerminalTab, SplitMode } from '../types';
+import { adjustFontSize, terminalPrefs } from '../utils/terminalPrefs';
 
 const props = defineProps<{
   tabs: OpenTerminalTab[];
@@ -122,7 +179,11 @@ const emit = defineEmits<{
 
 const broadcastCmd = ref('');
 const liveKeystrokeSync = ref(false);
+const hudNotice = ref('');
+const searchOpenByPane = reactive<Record<number, boolean>>({});
+const searchQueryByPane = reactive<Record<number, string>>({});
 const paneRefs = new Map<string, InstanceType<typeof TerminalPane>>();
+let noticeTimer: number | null = null;
 
 const visiblePaneCount = computed(() => {
   switch (props.splitMode) {
@@ -135,6 +196,16 @@ const visiblePaneCount = computed(() => {
       return 1;
   }
 });
+
+function showHudNotice(msg: string) {
+  hudNotice.value = msg;
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer);
+  }
+  noticeTimer = window.setTimeout(() => {
+    hudNotice.value = '';
+  }, 2600);
+}
 
 function setPaneRef(tabId: string, el: unknown) {
   if (el) {
@@ -155,15 +226,22 @@ function tabsInPane(paneIdx: number): OpenTerminalTab[] {
   return props.tabs.filter((t) => effectivePane(t) === paneIdx);
 }
 
+function activeTabForPane(paneIdx: number): OpenTerminalTab | null {
+  const paneTabs = tabsInPane(paneIdx);
+  if (paneTabs.length === 0) return null;
+  const activeId = props.activeTabByPane[paneIdx];
+  return paneTabs.find((t) => t.tabId === activeId) ?? paneTabs[0];
+}
+
 function isTabVisible(tab: OpenTerminalTab): boolean {
   const p = effectivePane(tab);
-  const paneTabs = tabsInPane(p);
-  if (paneTabs.length === 0) return false;
-  const activeId = props.activeTabByPane[p];
-  if (activeId && paneTabs.some((t) => t.tabId === activeId)) {
-    return tab.tabId === activeId;
-  }
-  return paneTabs[0].tabId === tab.tabId;
+  const active = activeTabForPane(p);
+  return active?.tabId === tab.tabId;
+}
+
+function tabTooltip(tab: OpenTerminalTab): string {
+  const base = `${tab.protocol.toUpperCase()} ${tab.host}:${tab.port}`;
+  return tab.notes ? `${base}\n备注: ${tab.notes}` : base;
 }
 
 function selectTab(paneIdx: number, tabId: string) {
@@ -182,6 +260,47 @@ function moveToNextPane(tab: OpenTerminalTab) {
   nextTick(() => {
     paneRefs.get(tab.tabId)?.fitAndResize();
   });
+}
+
+function clearActivePane(paneIdx: number) {
+  const active = activeTabForPane(paneIdx);
+  if (active) {
+    paneRefs.get(active.tabId)?.clearTerminal();
+    paneRefs.get(active.tabId)?.focusTerminal();
+  }
+}
+
+function togglePaneSearch(paneIdx: number) {
+  searchOpenByPane[paneIdx] = !searchOpenByPane[paneIdx];
+}
+
+function closeSearch(paneIdx: number) {
+  searchOpenByPane[paneIdx] = false;
+  const active = activeTabForPane(paneIdx);
+  if (active) paneRefs.get(active.tabId)?.focusTerminal();
+}
+
+function handleToggleSearchFromTab(tabId: string) {
+  const tab = props.tabs.find((t) => t.tabId === tabId);
+  if (!tab) return;
+  const p = effectivePane(tab);
+  searchOpenByPane[p] = !searchOpenByPane[p];
+}
+
+function runSearch(paneIdx: number, dir: 'next' | 'prev') {
+  const active = activeTabForPane(paneIdx);
+  const query = searchQueryByPane[paneIdx] || '';
+  if (!active || !query) return;
+  const inst = paneRefs.get(active.tabId);
+  const found = dir === 'next' ? inst?.findNext(query) : inst?.findPrevious(query);
+  if (!found) {
+    showHudNotice(`未找到匹配 "${query}"`);
+  }
+}
+
+function changeFont(delta: number) {
+  const size = adjustFontSize(delta);
+  showHudNotice(`终端字号: ${size}px`);
 }
 
 function handlePaneUserInput(sourceTabId: string, data: string) {
@@ -221,4 +340,3 @@ watch(
   { deep: true },
 );
 </script>
-

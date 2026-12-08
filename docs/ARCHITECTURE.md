@@ -33,8 +33,8 @@
   - SSH 客户端: `golang.org/x/crypto/ssh`（支持现代算法与老旧网络设备 Legacy 算法按设备切换，兼容 `password`、`keyboard-interactive`、`private_key`）
   - Telnet 客户端: 自研 RFC 854 状态机（支持 `IAC` 协商、`NAWS` 窗口尺寸同步、`TTYPE`、`ECHO/SGA`、以及 `UTF-8` / `GBK` 双向转码）
   - 存储: 纯 Go SQLite（`modernc.org/sqlite`，零 CGO 依赖，开启 WAL 模式）
-- **前端**: Vue 3 + TypeScript + Vite + `xterm.js` (`@xterm/xterm`, `@xterm/addon-fit`) + `qrcode`
-  - 仿 MobaXterm 桌面级工作台布局：顶部功能工具栏、左侧分组会话树与快速过滤、右侧多标签 + 分屏终端、MultiExec 批量命令广播。
+- **前端**: Vue 3 + TypeScript + Vite + `xterm.js` (`@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-search`) + `qrcode`
+  - 仿 MobaXterm 桌面级工作台布局：顶部功能工具栏、左侧分组会话树与快速过滤、右侧多标签 + 分屏终端、MultiExec 批量命令广播、终端内搜索与快捷键体系。
 - **容器化**:
   - 多阶段 `Dockerfile`（`node:20-alpine` 构建前端 → `golang:1.26-alpine` 静态编译含前端资源的 Go 二进制 → `alpine:3.21` 极简运行镜像）。
   - `deploy/intranet/` 与 `deploy/vps/` 提供完整的 `docker-compose.yml` 与配置模板。
@@ -86,6 +86,7 @@
 │       ├── App.vue
 │       ├── api/client.ts
 │       ├── types/index.ts
+│       ├── utils/terminalPrefs.ts
 │       ├── components/
 │       │   ├── LoginView.vue
 │       │   ├── TopToolbar.vue
@@ -320,11 +321,23 @@
    - `Settings`: 打开密码修改与 2FA（二维码绑定）设置弹窗
    - `Logout`: 退出登录
 2. **SessionSidebar（左侧可折叠会话树）**:
-   - 顶部实时过滤输入框（按名称、IP/Host、协议过滤）+ 新建分组/新建会话按钮
-   - 树形展示分组折叠目录与设备列表（SSH 与 Telnet 区分图标及标签，标识 `[Legacy]` 或 `[GBK]` 标签）
+   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组/新建会话按钮
+   - 树形展示分组折叠目录与设备列表（SSH 与 Telnet 区分图标及标签，标识 `[Legacy]` 或 `[GBK]` 标签）；设备节点悬停操作按钮改为浮动覆盖以免平时挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip
    - 双击设备在当前焦点分屏（Pane）新建标签页并自动建连；悬停操作按钮支持编辑/删除/复制连接
-3. **TerminalStage & TerminalPane（右侧多标签 + 分屏 + MultiExec）**:
+3. **TerminalStage & TerminalPane（右侧多标签 + 分屏 + MultiExec + 交互快捷键）**:
    - 所有已打开的会话保留在 `openTabs` 列表中，各自持有独立的 `xterm.js` 实例与 WebSocket 连接；**切换标签页或调整分屏模式时不销毁组件（使用 `v-show` / 保持挂载），仅重新计算 `fitAddon.fit()` 并发送 `resize`**。
+   - **备注与信息展示**:
+     - 标签页标题 Tooltip 显示目标地址与完整 `notes`；
+     - 每个分屏标签栏下方展示精简终端信息条（协议、`host:port`、编码、`Legacy` 标识、完整备注文本，以及搜索/清屏/字号状态）；
+     - 建连时若设备包含 `notes`，在终端首部输出醒目的 `[Note]` 提示行；`QuickConnectModal` 亦支持填写临时别名与备注。
+   - **复制粘贴与鼠标手势**（均可在 `SettingsModal` 开关并持久化至 `localStorage`）：
+     - 智能 `Ctrl+C`：有选中文本时执行复制并清选区，无选中时向远端发送 `\x03` 中断；
+     - `Ctrl+Shift+C` / `Ctrl+Insert` 复制；`Ctrl+V`（可开关） / `Ctrl+Shift+V` / `Shift+Insert` 粘贴；
+     - **选中即复制**（`Copy on Select`，默认开启）与 **右键直接粘贴**（`Right-Click Paste`，默认开启；HTTP 非安全上下文受浏览器限制时提供友好降级提示与 `document.execCommand` 复制兜底）。
+   - **终端缩放与快捷键**:
+     - 鼠标悬停终端区域内拦截 `Ctrl + 滚轮`（`{ passive: false }`）调节 `term.options.fontSize`（`10px ~ 28px`）并触发 `fit()` 与后端 `resize`，持久化至 `localStorage`；支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`（重置默认 `13.5px`）；
+     - `Ctrl+Shift+F` 开启终端输出搜索条（`@xterm/addon-search`）；`Ctrl+Shift+K` 清空本地终端缓冲；
+     - 全局工作台快捷键：`Alt+1`~`Alt+9` 切换焦点分屏标签、`Alt+W` 关闭当前标签、`Alt+Q` 打开快速连接、`Alt+M` 切换 MultiExec。
    - **Split 分屏**: 支持 `1x1`、`1x2`、`2x1`、`2x2`。每个可见分屏拥有独立的焦点高亮边框与标签选择条，用户可点击任意分屏设为当前激活分屏，新建或双击会话将打开在该分屏内，也可将标签移至其他分屏。
    - **MultiExec 批量执行**:
      - 开启后顶部出现 MultiExec 控制条，列出所有已连接标签的勾选框（支持全选/反选）。

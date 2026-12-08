@@ -79,6 +79,16 @@
               <span>自动填充 Username/Password 登录提示</span>
             </label>
           </div>
+
+          <div class="form-group">
+            <label>显示别名 (可选)</label>
+            <input v-model="form.name" class="input-field" placeholder="留空则显示 Host" />
+          </div>
+
+          <div class="form-group">
+            <label>临时备注 (可选)</label>
+            <input v-model="form.notes" class="input-field" placeholder="如：临时排障 / 核心口" />
+          </div>
         </div>
 
         <div class="modal-footer" style="margin: 8px -16px -16px">
@@ -115,6 +125,7 @@ const form = reactive<QuickConnectPayload>({
   legacy_ssh: false,
   encoding: 'utf-8',
   telnet_auto_login: false,
+  notes: '',
 });
 
 const connecting = ref(false);
@@ -135,7 +146,7 @@ async function connectNow() {
   try {
     const payload: QuickConnectPayload = {
       ...form,
-      name: form.host,
+      name: form.name.trim() || form.host,
     };
     const res = await api.createTicketQuick(payload);
     emit('connected', { ticket: res.ticket, spec: payload });

@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { api, ApiError } from './api/client';
 import AuditModal from './components/AuditModal.vue';
 import LoginView from './components/LoginView.vue';
@@ -231,6 +231,9 @@ function openTerminalTab(meta: {
   protocol: OpenTerminalTab['protocol'];
   host: string;
   port: number;
+  encoding: OpenTerminalTab['encoding'];
+  legacySsh: boolean;
+  notes: string;
   ticket: string;
 }) {
   const maxPanes = splitMode.value === '2x2' ? 4 : splitMode.value === '1x1' ? 1 : 2;
@@ -243,6 +246,9 @@ function openTerminalTab(meta: {
     protocol: meta.protocol,
     host: meta.host,
     port: meta.port,
+    encoding: meta.encoding,
+    legacySsh: meta.legacySsh,
+    notes: meta.notes,
     ticket: meta.ticket,
     paneIndex: targetPane,
     state: 'connecting',
@@ -260,6 +266,9 @@ async function connectSavedSession(sess: DeviceSession) {
       protocol: sess.protocol,
       host: sess.host,
       port: sess.port,
+      encoding: sess.encoding,
+      legacySsh: sess.legacy_ssh,
+      notes: sess.notes,
       ticket: res.ticket,
     });
   } catch (err) {
@@ -270,10 +279,13 @@ async function connectSavedSession(sess: DeviceSession) {
 function onQuickConnected(payload: { ticket: string; spec: QuickConnectPayload }) {
   showQuickConnect.value = false;
   openTerminalTab({
-    title: `${payload.spec.host} (${payload.spec.protocol.toUpperCase()})`,
+    title: payload.spec.name || `${payload.spec.host} (${payload.spec.protocol.toUpperCase()})`,
     protocol: payload.spec.protocol,
     host: payload.spec.host,
     port: payload.spec.port,
+    encoding: payload.spec.encoding,
+    legacySsh: payload.spec.legacy_ssh,
+    notes: payload.spec.notes || '',
     ticket: payload.ticket,
   });
 }
@@ -347,6 +359,48 @@ function selectAllMultiExec(checked: boolean) {
   }
 }
 
-onMounted(bootstrap);
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (!currentUser.value || !e.altKey || e.ctrlKey || e.metaKey) return;
+  const key = e.key.toLowerCase();
+
+  if (key === 'q') {
+    e.preventDefault();
+    showQuickConnect.value = true;
+    return;
+  }
+  if (key === 'm') {
+    e.preventDefault();
+    multiExecEnabled.value = !multiExecEnabled.value;
+    return;
+  }
+
+  const maxPanes = splitMode.value === '2x2' ? 4 : splitMode.value === '1x1' ? 1 : 2;
+  const paneIdx = focusedPane.value < maxPanes ? focusedPane.value : 0;
+  const paneTabs = openTabs.value.filter((t) => (t.paneIndex < maxPanes ? t.paneIndex : 0) === paneIdx);
+
+  if (key === 'w') {
+    e.preventDefault();
+    const activeId = activeTabByPane[paneIdx] || paneTabs[0]?.tabId;
+    if (activeId) closeTab(activeId);
+    return;
+  }
+
+  if (key >= '1' && key <= '9') {
+    const idx = Number(key) - 1;
+    if (paneTabs[idx]) {
+      e.preventDefault();
+      activeTabByPane[paneIdx] = paneTabs[idx].tabId;
+    }
+  }
+}
+
+onMounted(() => {
+  void bootstrap();
+  window.addEventListener('keydown', handleGlobalKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown);
+});
 </script>
 

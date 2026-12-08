@@ -76,6 +76,7 @@ export interface QuickConnectPayload {
   legacy_ssh: boolean;
   encoding: EncodingType;
   telnet_auto_login: boolean;
+  notes: string;
 }
 
 export interface AuditLog {
@@ -99,9 +100,11 @@ export interface OpenTerminalTab {
   protocol: ProtocolType;
   host: string;
   port: number;
+  encoding: EncodingType;
+  legacySsh: boolean;
+  notes: string;
   ticket: string;
   paneIndex: number;
   state: 'connecting' | 'connected' | 'closed' | 'error';
   multiExecSelected: boolean;
 }
-

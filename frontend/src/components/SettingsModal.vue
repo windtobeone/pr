@@ -67,6 +67,37 @@
           </template>
         </div>
 
+        <!-- Terminal UX & Shortcuts Section -->
+        <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+          <div style="display: flex; align-items: center; justify-content: space-between">
+            <strong>终端交互与快捷键设置 (本地浏览器生效)</strong>
+            <button class="btn btn-sm" type="button" @click="resetFontSize">重置字号 ({{ DEFAULT_FONT_SIZE }}px)</button>
+          </div>
+
+          <label class="checkbox-row">
+            <input v-model="terminalPrefs.copyOnSelect" type="checkbox" />
+            <span>选中即自动复制 (MobaXterm 经典习惯)</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input v-model="terminalPrefs.ctrlVPaste" type="checkbox" />
+            <span>允许 Ctrl+V 直接粘贴（关闭则仅用 Ctrl+Shift+V / Shift+Insert，适合重度 vim 用户）</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input v-model="terminalPrefs.rightClickPaste" type="checkbox" />
+            <span>鼠标右键直接粘贴（需在 HTTPS 或 localhost 下使用；HTTP 下可用 Ctrl+V）</span>
+          </label>
+
+          <div style="font-size: 11.5px; color: var(--text-secondary); line-height: 1.6; border-top: 1px solid var(--border-subtle); padding-top: 8px">
+            <div><strong>快捷键速查：</strong></div>
+            <div>• 复制：智能 <code>Ctrl+C</code>（有选区时复制，无选区发中断） / <code>Ctrl+Shift+C</code> / <code>Ctrl+Insert</code></div>
+            <div>• 粘贴：<code>Ctrl+V</code> / <code>Ctrl+Shift+V</code> / <code>Shift+Insert</code> / 鼠标右键</div>
+            <div>• 缩放与搜索：终端内 <code>Ctrl+滚轮</code> / <code>Ctrl+=/-/0</code> 调字号；<code>Ctrl+Shift+F</code> 搜索；<code>Ctrl+Shift+K</code> 清屏</div>
+            <div>• 工作台：<code>Alt+1..9</code> 切标签；<code>Alt+W</code> 关标签；<code>Alt+Q</code> 快速连接；<code>Alt+M</code> 切换 MultiExec</div>
+          </div>
+        </div>
+
         <!-- Change Password Section -->
         <form
           style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px"
@@ -99,6 +130,7 @@ import { ref } from 'vue';
 import QRCode from 'qrcode';
 import { api, ApiError } from '../api/client';
 import type { AuthUser } from '../types';
+import { DEFAULT_FONT_SIZE, resetFontSize, terminalPrefs } from '../utils/terminalPrefs';
 
 const props = defineProps<{
   user: AuthUser;
