@@ -91,15 +91,21 @@
 │       ├── App.vue
 │       ├── api/client.ts
 │       ├── types/index.ts
-│       ├── utils/terminalPrefs.ts
+│       ├── utils/
+│       │   ├── ansiClean.ts
+│       │   ├── csv.ts
+│       │   └── terminalPrefs.ts
 │       ├── components/
 │       │   ├── LoginView.vue
 │       │   ├── TopToolbar.vue
 │       │   ├── SessionSidebar.vue
+│       │   ├── SessionGroupNode.vue
+│       │   ├── QuickCommandsBar.vue
 │       │   ├── TerminalStage.vue
 │       │   ├── TerminalPane.vue
 │       │   ├── SessionModal.vue
 │       │   ├── QuickConnectModal.vue
+│       │   ├── ImportExportModal.vue
 │       │   ├── AuditModal.vue
 │       │   ├── DialogModal.vue
 │       │   ├── HelpModal.vue
@@ -204,6 +210,23 @@
 | `duration_ms` | INTEGER NOT NULL DEFAULT 0 | 会话持续毫秒数 |
 | `created_at` | DATETIME NOT NULL | 记录时间 |
 
+### 4.5 `quick_commands`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER PK AUTOINCREMENT | 快捷命令 ID |
+| `name` | TEXT NOT NULL | 展示名称（如 `华为关闭分页`） |
+| `command` | TEXT NOT NULL | 指令正文（如 `screen-length 0 temporary`） |
+| `append_newline` | INTEGER NOT NULL DEFAULT 1 | `1` 自动追加回车 `\r`，`0` 仅填入不自动执行 |
+| `category` | TEXT NOT NULL DEFAULT '通用' | 分类标签（如 `华为/H3C`、`思科`、`Linux`、`通用`） |
+| `sort_order` | INTEGER NOT NULL DEFAULT 0 | 排序权重 |
+| `created_at` | DATETIME NOT NULL | 创建时间 |
+
+### 4.6 `app_meta`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `key` | TEXT PK | 元数据键（如 `seeded_quick_commands`） |
+| `value` | TEXT NOT NULL | 元数据值 |
+
 ---
 
 ## 5. REST & WebSocket API 契约
@@ -240,6 +263,12 @@
 | `POST` | `/api/v1/sessions` | 新建设备会话 |
 | `PUT` | `/api/v1/sessions/{id}` | 更新设备会话（`password`/`private_key`/`passphrase` 留空或省略表示保留原密文；传 `"__CLEAR__"` 或布尔标记 `clear_password` 可清空） |
 | `DELETE` | `/api/v1/sessions/{id}` | 删除设备会话 |
+| `GET` | `/api/v1/sessions/export` | 导出全部分组与设备清单（严格脱敏，不包含任何密码或私钥） |
+| `POST` | `/api/v1/sessions/import` | 批量导入设备会话 `{ "items": ImportSessionItem[] }`；按 `group_path`（`/` 分隔）自动创建多级分组，加密存储附带密码并记录一条 `session_import` 审计 |
+| `GET` | `/api/v1/commands` | 获取常用快捷命令列表 `{ "commands": QuickCommand[] }` |
+| `POST` | `/api/v1/commands` | 新建快捷命令 `{ "name": string, "command": string, "append_newline": bool, "category": string, "sort_order"?: number }` |
+| `PUT` | `/api/v1/commands/{id}` | 更新快捷命令 |
+| `DELETE` | `/api/v1/commands/{id}` | 删除快捷命令 |
 
 #### `DeviceSession` 响应对象结构
 ```json
@@ -329,11 +358,18 @@
    - `Help`: 打开快捷键速查与设备连接/HTTPS 使用指南弹窗（支持 `Alt+H` 或 `F1`）
    - `Logout`: 退出登录
    - **UI 交互约束**: 全前端严禁调用浏览器原生 `window.alert`、`window.confirm`、`window.prompt`，且所有 `<form>` 统一使用 `novalidate` 配合应用内 `.alert-error` 提示框，所有确认与输入交互均通过应用内深色模态框组件（`DialogModal.vue`）完成。
-2. **SessionSidebar（左侧可折叠会话树）**:
-   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组/新建会话按钮
-   - 树形展示分组折叠目录与设备列表（SSH 与 Telnet 区分图标及标签，标识 `[Legacy]` 或 `[GBK]` 标签）；设备节点悬停操作按钮改为浮动覆盖以免平时挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip
-   - 双击设备在当前焦点分屏（Pane）新建标签页并自动建连；悬停操作按钮支持编辑/删除/复制连接
-3. **TerminalStage & TerminalPane（右侧多标签 + 分屏 + MultiExec + 交互快捷键）**:
+2. **SessionSidebar（左侧可折叠且可拖拽调宽会话树）**:
+   - 支持右侧边缘拖拽调宽（`200px ~ 520px`，持久化至 `localStorage`）；
+   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组、新建会话与批量导入/导出按钮；
+   - 基于 `parent_id` 递归渲染**多级嵌套分组折叠树**，支持在任意分组下新建子分组或直接在该分组下新建设备；
+   - 设备节点支持双击连接、编辑、**一键克隆/复制设备**与删除；悬停操作按钮浮动覆盖以免挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip。
+3. **TerminalStage & TerminalPane & QuickCommandsBar（右侧多标签 + 分屏 + MultiExec + 快捷命令）**:
+   - **一键重连与导出屏幕日志**: 终端信息条及右键菜单提供「🔄 重连」（保留当前 `xterm` 缓冲、申请新票据原位重连）与「💾 导出屏幕日志」（导出当前终端缓冲区为 `.log` 文本下载）；
+   - **常用命令快捷栏（QuickCommandsBar）**: 支持按分类展示常用运维指令片段，点击一键下发至当前焦点终端（开启 MultiExec 时可选择下发至全部已勾选终端），支持在线增删改与内置常见网络设备初始片段；
+   - **标签页右键菜单**: 右键终端标签支持「重连」「复制标签页」「移至下一分屏」「关闭当前」「关闭其他」「关闭全部」；
+   - **终端鼠标右键模式**: 在 `Settings` 中可切换「直接粘贴（MobaXterm 默认）」或「应用内深色右键菜单（复制 / 粘贴 / 搜索 / 清屏 / 导出日志 / 重连）」；
+   - **搜索条高亮与计数**: 开启 `@xterm/addon-search` 匹配高亮（`decorations`）与 `onDidChangeResults`，实时显示 `当前/总命中数`（如 `2 / 14`）；
+   - **审计转录清洗**: `AuditModal` 查看会话转录时默认剥离 ANSI/VT 控制转义序列与退格符为可读纯文本，并提供「纯文本 / 原始输出流」切换。
    - 所有已打开的会话保留在 `openTabs` 列表中，各自持有独立的 `xterm.js` 实例与 WebSocket 连接；**切换标签页或调整分屏模式时不销毁组件（使用 `v-show` / 保持挂载），仅重新计算 `fitAddon.fit()` 并发送 `resize`**。
    - **备注与信息展示**:
      - 标签页标题 Tooltip 显示目标地址与完整 `notes`；

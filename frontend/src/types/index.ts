@@ -79,6 +79,31 @@ export interface QuickConnectPayload {
   notes: string;
 }
 
+export interface ImportSessionItem {
+  group_path: string;
+  name: string;
+  protocol: ProtocolType;
+  host: string;
+  port: number;
+  username: string;
+  auth_type?: AuthType;
+  password?: string;
+  legacy_ssh: boolean;
+  encoding: EncodingType;
+  telnet_auto_login: boolean;
+  notes: string;
+}
+
+export interface QuickCommand {
+  id: number;
+  name: string;
+  command: string;
+  append_newline: boolean;
+  category: string;
+  sort_order: number;
+  created_at: string;
+}
+
 export interface AuditLog {
   id: number;
   user_id: number | null;
@@ -104,6 +129,8 @@ export interface OpenTerminalTab {
   legacySsh: boolean;
   notes: string;
   ticket: string;
+  sourceSessionId?: number;
+  quickSpec?: QuickConnectPayload;
   paneIndex: number;
   state: 'connecting' | 'connected' | 'closed' | 'error';
   multiExecSelected: boolean;

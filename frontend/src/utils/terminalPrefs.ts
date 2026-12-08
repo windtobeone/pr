@@ -1,28 +1,44 @@
 import { reactive, watch } from 'vue';
 
+export type RightClickMode = 'paste' | 'menu';
+
 export interface TerminalPreferences {
   fontSize: number;
   copyOnSelect: boolean;
   ctrlVPaste: boolean;
-  rightClickPaste: boolean;
+  rightClickMode: RightClickMode;
+  sidebarWidth: number;
+  quickBarOpen: boolean;
 }
 
 const STORAGE_KEY = 'netops_terminal_prefs';
 export const DEFAULT_FONT_SIZE = 13.5;
 export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 28;
+export const MIN_SIDEBAR_WIDTH = 200;
+export const MAX_SIDEBAR_WIDTH = 520;
 
 function loadPrefs(): TerminalPreferences {
   const defaults: TerminalPreferences = {
     fontSize: DEFAULT_FONT_SIZE,
     copyOnSelect: true,
     ctrlVPaste: true,
-    rightClickPaste: true,
+    rightClickMode: 'paste',
+    sidebarWidth: 280,
+    quickBarOpen: true,
   };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<TerminalPreferences>;
+    const parsed = JSON.parse(raw) as Partial<TerminalPreferences> & { rightClickPaste?: boolean };
+
+    let rcMode: RightClickMode = defaults.rightClickMode;
+    if (parsed.rightClickMode === 'paste' || parsed.rightClickMode === 'menu') {
+      rcMode = parsed.rightClickMode;
+    } else if (typeof parsed.rightClickPaste === 'boolean') {
+      rcMode = parsed.rightClickPaste ? 'paste' : 'menu';
+    }
+
     return {
       fontSize:
         typeof parsed.fontSize === 'number' && parsed.fontSize >= MIN_FONT_SIZE && parsed.fontSize <= MAX_FONT_SIZE
@@ -30,7 +46,14 @@ function loadPrefs(): TerminalPreferences {
           : defaults.fontSize,
       copyOnSelect: typeof parsed.copyOnSelect === 'boolean' ? parsed.copyOnSelect : defaults.copyOnSelect,
       ctrlVPaste: typeof parsed.ctrlVPaste === 'boolean' ? parsed.ctrlVPaste : defaults.ctrlVPaste,
-      rightClickPaste: typeof parsed.rightClickPaste === 'boolean' ? parsed.rightClickPaste : defaults.rightClickPaste,
+      rightClickMode: rcMode,
+      sidebarWidth:
+        typeof parsed.sidebarWidth === 'number' &&
+        parsed.sidebarWidth >= MIN_SIDEBAR_WIDTH &&
+        parsed.sidebarWidth <= MAX_SIDEBAR_WIDTH
+          ? parsed.sidebarWidth
+          : defaults.sidebarWidth,
+      quickBarOpen: typeof parsed.quickBarOpen === 'boolean' ? parsed.quickBarOpen : defaults.quickBarOpen,
     };
   } catch {
     return defaults;
@@ -103,4 +126,3 @@ export async function readTextFromClipboard(): Promise<{
     return { ok: false, text: '', blockedByHttp: !window.isSecureContext };
   }
 }
-

@@ -2,7 +2,7 @@
   <div class="modal-backdrop" @click.self="$emit('close')">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>{{ editingSession ? '编辑设备会话' : '新建设备会话' }}</h3>
+        <h3>{{ editingSession ? '编辑设备会话' : cloningSession ? '克隆设备会话' : '新建设备会话' }}</h3>
         <button class="icon-btn" @click="$emit('close')">✕</button>
       </div>
 
@@ -20,7 +20,7 @@
             <label>所属分组</label>
             <select v-model="form.group_id" class="input-field">
               <option :value="null">（未分组）</option>
-              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+              <option v-for="g in groupOptions" :key="g.id" :value="g.id">{{ g.path }}</option>
             </select>
           </div>
 
@@ -130,13 +130,16 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { api, ApiError } from '../api/client';
 import type { DeviceSession, SessionFormPayload, SessionGroup } from '../types';
+import { buildGroupPathMap } from '../utils/csv';
 
 const props = defineProps<{
   groups: SessionGroup[];
   editingSession: DeviceSession | null;
+  cloningSession?: DeviceSession | null;
+  defaultGroupId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -144,22 +147,31 @@ const emit = defineEmits<{
   (e: 'saved', session: DeviceSession): void;
 }>();
 
+const source = props.editingSession ?? props.cloningSession ?? null;
+
+const groupOptions = computed(() => {
+  const pathMap = buildGroupPathMap(props.groups);
+  return props.groups
+    .map((g) => ({ id: g.id, path: pathMap.get(g.id) || g.name }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+});
+
 const form = reactive<SessionFormPayload>({
-  group_id: props.editingSession?.group_id ?? null,
-  name: props.editingSession?.name ?? '',
-  protocol: props.editingSession?.protocol ?? 'ssh',
-  host: props.editingSession?.host ?? '',
-  port: props.editingSession?.port ?? 22,
-  username: props.editingSession?.username ?? '',
-  auth_type: props.editingSession?.auth_type ?? 'password',
+  group_id: source ? source.group_id : (props.defaultGroupId ?? null),
+  name: props.editingSession ? props.editingSession.name : props.cloningSession ? `${props.cloningSession.name} (Copy)` : '',
+  protocol: source?.protocol ?? 'ssh',
+  host: source?.host ?? '',
+  port: source?.port ?? 22,
+  username: source?.username ?? '',
+  auth_type: source?.auth_type ?? 'password',
   password: '',
   private_key: '',
   passphrase: '',
   clear_password: false,
-  legacy_ssh: props.editingSession?.legacy_ssh ?? false,
-  encoding: props.editingSession?.encoding ?? 'utf-8',
-  telnet_auto_login: props.editingSession?.telnet_auto_login ?? false,
-  notes: props.editingSession?.notes ?? '',
+  legacy_ssh: source?.legacy_ssh ?? false,
+  encoding: source?.encoding ?? 'utf-8',
+  telnet_auto_login: source?.telnet_auto_login ?? false,
+  notes: source?.notes ?? '',
 });
 
 const saving = ref(false);

@@ -37,6 +37,13 @@
       </form>
     </div>
 
+    <!-- Quick Commands Snippet Bar -->
+    <QuickCommandsBar
+      :commands="quickCommands"
+      @execute="executeQuickCommand"
+      @refresh="$emit('refresh-commands')"
+    />
+
     <!-- Split Grid Panes -->
     <div class="pane-grid" :class="`mode-${splitMode}`">
       <div
@@ -56,6 +63,7 @@
             :class="{ active: activeTabForPane(paneIdx)?.tabId === tab.tabId }"
             :title="tabTooltip(tab)"
             @click="selectTab(paneIdx, tab.tabId)"
+            @contextmenu.prevent="openTabContextMenu($event, paneIdx, tab)"
           >
             <span class="status-dot" :class="tab.state"></span>
             <span class="tab-title">{{ tab.title }}</span>
@@ -89,6 +97,12 @@
             </span>
           </div>
           <div class="pane-infobar-actions">
+            <button class="icon-btn" title="重新连接当前会话" @click="$emit('reconnect-tab', activeTabForPane(paneIdx)!.tabId)">
+              🔄
+            </button>
+            <button class="icon-btn" title="导出当前屏幕日志 (.log)" @click="exportTabLog(activeTabForPane(paneIdx)!)">
+              💾
+            </button>
             <button class="icon-btn" title="终端内搜索 (Alt+F)" @click="togglePaneSearch(paneIdx)">🔍</button>
             <button
               class="icon-btn"
@@ -111,14 +125,16 @@
             :ref="(el) => setSearchInputRef(paneIdx, el)"
             v-model="searchQueryByPane[paneIdx]"
             class="input-field"
-            style="max-width: 240px; padding: 3px 8px; font-size: 12px"
+            style="max-width: 240px; height: 28px; line-height: 26px; font-size: 12px"
             placeholder="搜索终端输出 (Enter 下一个 / Esc 关闭)..."
-            @keydown.enter.exact.prevent="runSearch(paneIdx, 'next')"
-            @keydown.shift.enter.prevent="runSearch(paneIdx, 'prev')"
+            @input="runSearch(paneIdx, 'next', true)"
+            @keydown.enter.exact.prevent="runSearch(paneIdx, 'next', false)"
+            @keydown.shift.enter.prevent="runSearch(paneIdx, 'prev', false)"
             @keydown.esc.prevent="closeSearch(paneIdx)"
           />
-          <button class="btn btn-sm" @click="runSearch(paneIdx, 'prev')">上一个</button>
-          <button class="btn btn-sm" @click="runSearch(paneIdx, 'next')">下一个</button>
+          <span class="search-count-badge">{{ searchCountText(activeTabForPane(paneIdx)!.tabId) }}</span>
+          <button class="btn btn-sm" @click="runSearch(paneIdx, 'prev', false)">上一个</button>
+          <button class="btn btn-sm" @click="runSearch(paneIdx, 'next', false)">下一个</button>
           <button class="icon-btn" @click="closeSearch(paneIdx)">✕</button>
         </div>
 
@@ -136,6 +152,33 @@
 
     <div v-if="hudNotice" class="hud-toast">{{ hudNotice }}</div>
 
+    <!-- Custom In-App Context Menu (Tab or Terminal) -->
+    <div
+      v-if="contextMenu"
+      class="ctx-menu"
+      :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
+      @click.stop
+    >
+      <template v-if="contextMenu.kind === 'tab'">
+        <button class="ctx-menu-item" @click="ctxAction('reconnect')">🔄 重新连接</button>
+        <button class="ctx-menu-item" @click="ctxAction('duplicate')">📑 复制标签页</button>
+        <button v-if="visiblePaneCount > 1" class="ctx-menu-item" @click="ctxAction('move-pane')">⇄ 移至下一分屏</button>
+        <div class="ctx-menu-sep"></div>
+        <button class="ctx-menu-item" @click="ctxAction('close')">✕ 关闭当前标签</button>
+        <button class="ctx-menu-item" @click="ctxAction('close-others')">关闭其他标签</button>
+        <button class="ctx-menu-item danger" @click="ctxAction('close-all')">关闭全部标签</button>
+      </template>
+      <template v-else>
+        <button class="ctx-menu-item" :disabled="!contextMenu.hasSelection" @click="ctxAction('copy')">📋 复制选中内容</button>
+        <button class="ctx-menu-item" @click="ctxAction('paste')">📥 粘贴</button>
+        <button class="ctx-menu-item" @click="ctxAction('search')">🔍 搜索终端输出</button>
+        <button class="ctx-menu-item" @click="ctxAction('clear')">🧹 清空本地缓冲</button>
+        <button class="ctx-menu-item" @click="ctxAction('export-log')">💾 导出屏幕日志</button>
+        <div class="ctx-menu-sep"></div>
+        <button class="ctx-menu-item" @click="ctxAction('reconnect')">🔄 重新连接</button>
+      </template>
+    </div>
+
     <!-- Persistent Terminal Instances Teleported to Active Pane Slots -->
     <template v-for="tab in tabs" :key="tab.tabId">
       <Teleport :to="`#pane-slot-${effectivePane(tab)}`">
@@ -147,6 +190,8 @@
           @user-input="handlePaneUserInput"
           @focus-tab="() => $emit('focus-pane', effectivePane(tab))"
           @toggle-search="handleToggleSearchFromTab"
+          @search-results="handleSearchResults"
+          @open-context-menu="openTerminalContextMenu"
           @notice="showHudNotice"
         />
       </Teleport>
@@ -155,9 +200,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import QuickCommandsBar from './QuickCommandsBar.vue';
 import TerminalPane from './TerminalPane.vue';
-import type { OpenTerminalTab, SplitMode } from '../types';
+import type { OpenTerminalTab, QuickCommand, SplitMode } from '../types';
 import { adjustFontSize, terminalPrefs } from '../utils/terminalPrefs';
 
 const props = defineProps<{
@@ -166,25 +212,42 @@ const props = defineProps<{
   focusedPane: number;
   activeTabByPane: Record<number, string>;
   multiExecEnabled: boolean;
+  quickCommands: QuickCommand[];
 }>();
 
 const emit = defineEmits<{
   (e: 'focus-pane', paneIndex: number): void;
   (e: 'select-tab', paneIndex: number, tabId: string): void;
   (e: 'close-tab', tabId: string): void;
+  (e: 'close-other-tabs', tabId: string): void;
+  (e: 'close-all-tabs'): void;
   (e: 'move-tab-pane', tabId: string, paneIndex: number): void;
+  (e: 'reconnect-tab', tabId: string): void;
+  (e: 'duplicate-tab', tabId: string): void;
   (e: 'tab-state-change', tabId: string, state: OpenTerminalTab['state']): void;
   (e: 'toggle-tab-multiexec', tabId: string): void;
   (e: 'select-all-multiexec', checked: boolean): void;
+  (e: 'refresh-commands'): void;
 }>();
+
+interface ContextMenuState {
+  kind: 'tab' | 'terminal';
+  tabId: string;
+  paneIdx: number;
+  x: number;
+  y: number;
+  hasSelection: boolean;
+}
 
 const broadcastCmd = ref('');
 const liveKeystrokeSync = ref(false);
 const hudNotice = ref('');
 const searchOpenByPane = reactive<Record<number, boolean>>({});
 const searchQueryByPane = reactive<Record<number, string>>({});
+const searchResultsByTab = reactive<Record<string, { index: number; count: number }>>({});
 const paneRefs = new Map<string, InstanceType<typeof TerminalPane>>();
 const searchInputRefs = new Map<number, HTMLInputElement>();
+const contextMenu = ref<ContextMenuState | null>(null);
 let noticeTimer: number | null = null;
 
 const visiblePaneCount = computed(() => {
@@ -291,7 +354,19 @@ function togglePaneSearch(paneIdx: number) {
     });
   } else {
     const active = activeTabForPane(paneIdx);
-    if (active) paneRefs.get(active.tabId)?.focusTerminal();
+    if (active) {
+      paneRefs.get(active.tabId)?.clearSearchHighlights();
+      paneRefs.get(active.tabId)?.focusTerminal();
+    }
+  }
+}
+
+function closeSearch(paneIdx: number) {
+  searchOpenByPane[paneIdx] = false;
+  const active = activeTabForPane(paneIdx);
+  if (active) {
+    paneRefs.get(active.tabId)?.clearSearchHighlights();
+    paneRefs.get(active.tabId)?.focusTerminal();
   }
 }
 
@@ -312,10 +387,8 @@ function focusTabTerminal(tabId: string) {
   });
 }
 
-function closeSearch(paneIdx: number) {
-  searchOpenByPane[paneIdx] = false;
-  const active = activeTabForPane(paneIdx);
-  if (active) paneRefs.get(active.tabId)?.focusTerminal();
+function reconnectTabWithTicket(tabId: string, ticket: string) {
+  paneRefs.get(tabId)?.reconnect(ticket);
 }
 
 function handleToggleSearchFromTab(tabId: string) {
@@ -325,13 +398,28 @@ function handleToggleSearchFromTab(tabId: string) {
   togglePaneSearch(p);
 }
 
-function runSearch(paneIdx: number, dir: 'next' | 'prev') {
+function handleSearchResults(tabId: string, resultIndex: number, resultCount: number) {
+  searchResultsByTab[tabId] = { index: resultIndex, count: resultCount };
+}
+
+function searchCountText(tabId: string): string {
+  const r = searchResultsByTab[tabId];
+  if (!r || r.count === 0) return '0 / 0';
+  const cur = r.index >= 0 ? r.index + 1 : 0;
+  return `${cur} / ${r.count}`;
+}
+
+function runSearch(paneIdx: number, dir: 'next' | 'prev', incremental = false) {
   const active = activeTabForPane(paneIdx);
   const query = searchQueryByPane[paneIdx] || '';
-  if (!active || !query) return;
+  if (!active) return;
   const inst = paneRefs.get(active.tabId);
-  const found = dir === 'next' ? inst?.findNext(query) : inst?.findPrevious(query);
-  if (!found) {
+  if (!query) {
+    inst?.clearSearchHighlights();
+    return;
+  }
+  const found = dir === 'next' ? inst?.findNext(query, incremental) : inst?.findPrevious(query);
+  if (!found && !incremental) {
     showHudNotice(`未找到匹配 "${query}"`);
   }
 }
@@ -339,6 +427,138 @@ function runSearch(paneIdx: number, dir: 'next' | 'prev') {
 function changeFont(delta: number) {
   const size = adjustFontSize(delta);
   showHudNotice(`终端字号: ${size}px`);
+}
+
+function exportTabLog(tab: OpenTerminalTab) {
+  const text = paneRefs.get(tab.tabId)?.exportBufferText() || '';
+  if (!text) {
+    showHudNotice('当前终端屏幕缓冲为空');
+    return;
+  }
+  const safeName = tab.title.replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const ts = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeName}-${ts}.log`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showHudNotice(`已导出终端屏幕日志 (${safeName}-${ts}.log)`);
+}
+
+function executeQuickCommand(cmd: QuickCommand) {
+  const payload = cmd.append_newline ? cmd.command + '\r' : cmd.command;
+  if (props.multiExecEnabled) {
+    const targets = props.tabs.filter((t) => t.multiExecSelected && t.state === 'connected');
+    if (targets.length === 0) {
+      showHudNotice('请先连接并勾选至少一个 MultiExec 终端');
+      return;
+    }
+    for (const t of targets) {
+      paneRefs.get(t.tabId)?.sendRaw(payload);
+    }
+    showHudNotice(`已向 ${targets.length} 个终端发送 "${cmd.name}"`);
+    return;
+  }
+
+  const paneIdx = props.focusedPane < visiblePaneCount.value ? props.focusedPane : 0;
+  const active = activeTabForPane(paneIdx);
+  if (!active || active.state !== 'connected') {
+    showHudNotice('当前分屏没有已连接的终端');
+    return;
+  }
+  const inst = paneRefs.get(active.tabId);
+  inst?.sendRaw(payload);
+  inst?.focusTerminal();
+}
+
+function clampMenuPosition(x: number, y: number): { x: number; y: number } {
+  const menuW = 190;
+  const menuH = 220;
+  return {
+    x: Math.min(x, Math.max(8, window.innerWidth - menuW)),
+    y: Math.min(y, Math.max(8, window.innerHeight - menuH)),
+  };
+}
+
+function openTabContextMenu(e: MouseEvent, paneIdx: number, tab: OpenTerminalTab) {
+  const pos = clampMenuPosition(e.clientX, e.clientY);
+  contextMenu.value = {
+    kind: 'tab',
+    tabId: tab.tabId,
+    paneIdx,
+    x: pos.x,
+    y: pos.y,
+    hasSelection: false,
+  };
+}
+
+function openTerminalContextMenu(tabId: string, x: number, y: number, hasSelection: boolean) {
+  const tab = props.tabs.find((t) => t.tabId === tabId);
+  const paneIdx = tab ? effectivePane(tab) : 0;
+  const pos = clampMenuPosition(x, y);
+  contextMenu.value = {
+    kind: 'terminal',
+    tabId,
+    paneIdx,
+    x: pos.x,
+    y: pos.y,
+    hasSelection,
+  };
+}
+
+function ctxAction(action: string) {
+  const menu = contextMenu.value;
+  contextMenu.value = null;
+  if (!menu) return;
+  const tab = props.tabs.find((t) => t.tabId === menu.tabId);
+  const inst = paneRefs.get(menu.tabId);
+
+  switch (action) {
+    case 'reconnect':
+      emit('reconnect-tab', menu.tabId);
+      break;
+    case 'duplicate':
+      emit('duplicate-tab', menu.tabId);
+      break;
+    case 'move-pane':
+      if (tab) moveToNextPane(tab);
+      break;
+    case 'close':
+      emit('close-tab', menu.tabId);
+      break;
+    case 'close-others':
+      emit('close-other-tabs', menu.tabId);
+      break;
+    case 'close-all':
+      emit('close-all-tabs');
+      break;
+    case 'copy':
+      inst?.copySelection();
+      inst?.focusTerminal();
+      break;
+    case 'paste':
+      void inst?.pasteFromClipboard();
+      inst?.focusTerminal();
+      break;
+    case 'search':
+      if (!searchOpenByPane[menu.paneIdx]) {
+        togglePaneSearch(menu.paneIdx);
+      }
+      break;
+    case 'clear':
+      inst?.clearTerminal();
+      inst?.focusTerminal();
+      break;
+    case 'export-log':
+      if (tab) exportTabLog(tab);
+      break;
+  }
+}
+
+function closeContextMenu() {
+  contextMenu.value = null;
 }
 
 function handlePaneUserInput(sourceTabId: string, data: string) {
@@ -378,9 +598,18 @@ watch(
   { deep: true },
 );
 
+onMounted(() => {
+  window.addEventListener('click', closeContextMenu);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', closeContextMenu);
+});
+
 defineExpose({
   toggleFocusedSearch,
   showHudNotice,
   focusTabTerminal,
+  reconnectTabWithTicket,
 });
 </script>

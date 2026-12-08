@@ -35,7 +35,7 @@
               </tr>
               <tr>
                 <td>鼠标右键单击</td>
-                <td>直接粘贴剪贴板内容（<strong>注意</strong>：仅 HTTPS 或 <code>localhost</code> 下浏览器允许 JS 读剪贴板；HTTP 下请用 <code>Ctrl+V</code>）</td>
+                <td>默认直接粘贴剪贴板，亦可在 <strong>Settings</strong> 切换为「功能菜单」（支持复制/粘贴/搜索/导出日志/重连；右键标签页可重连/复制/批量关闭）</td>
               </tr>
             </tbody>
           </table>

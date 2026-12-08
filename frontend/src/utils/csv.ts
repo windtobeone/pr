@@ -1,0 +1,193 @@
+import type { DeviceSession, ImportSessionItem, SessionGroup } from '../types';
+
+const CSV_HEADERS = [
+  'group_path',
+  'name',
+  'protocol',
+  'host',
+  'port',
+  'username',
+  'legacy_ssh',
+  'encoding',
+  'telnet_auto_login',
+  'notes',
+];
+
+export function buildGroupPathMap(groups: SessionGroup[]): Map<number, string> {
+  const byId = new Map<number, SessionGroup>();
+  for (const g of groups) byId.set(g.id, g);
+
+  const cache = new Map<number, string>();
+  const resolve = (id: number, seen = new Set<number>()): string => {
+    if (cache.has(id)) return cache.get(id)!;
+    const g = byId.get(id);
+    if (!g || seen.has(id)) return '';
+    seen.add(id);
+    const parentPath = g.parent_id ? resolve(g.parent_id, seen) : '';
+    const full = parentPath ? `${parentPath}/${g.name}` : g.name;
+    cache.set(id, full);
+    return full;
+  };
+
+  for (const g of groups) {
+    resolve(g.id);
+  }
+  return cache;
+}
+
+function escapeCSVCell(val: string): string {
+  if (/[",\r\n]/.test(val)) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+export function exportSessionsToCSV(groups: SessionGroup[], sessions: DeviceSession[]): string {
+  const pathMap = buildGroupPathMap(groups);
+  const lines = [CSV_HEADERS.join(',')];
+  for (const s of sessions) {
+    const row = [
+      s.group_id ? pathMap.get(s.group_id) || '' : '',
+      s.name,
+      s.protocol,
+      s.host,
+      String(s.port),
+      s.username,
+      s.legacy_ssh ? '1' : '0',
+      s.encoding,
+      s.telnet_auto_login ? '1' : '0',
+      s.notes || '',
+    ].map(escapeCSVCell);
+    lines.push(row.join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+export function parseCSVRows(text: string): string[][] {
+  const clean = text.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r') {
+      if (clean[i + 1] === '\n') i++;
+      row.push(cell);
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell !== '' || row.length > 0) {
+    row.push(cell);
+    if (row.some((c) => c.trim() !== '')) rows.push(row);
+  }
+  return rows;
+}
+
+function toBool(v: string): boolean {
+  const norm = v.trim().toLowerCase();
+  return norm === '1' || norm === 'true' || norm === 'yes';
+}
+
+export function parseImportContent(rawText: string): ImportSessionItem[] {
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) return [];
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const parsed = JSON.parse(trimmed) as
+      | ImportSessionItem[]
+      | { groups?: SessionGroup[]; sessions?: Array<Partial<DeviceSession> & { group_path?: string; password?: string }> };
+
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => ({
+        group_path: String(item.group_path || ''),
+        name: String(item.name || item.host || ''),
+        protocol: item.protocol === 'telnet' ? 'telnet' : 'ssh',
+        host: String(item.host || ''),
+        port: Number(item.port) || (item.protocol === 'telnet' ? 23 : 22),
+        username: String(item.username || ''),
+        auth_type: item.auth_type || 'password',
+        password: item.password ? String(item.password) : '',
+        legacy_ssh: Boolean(item.legacy_ssh),
+        encoding: item.encoding === 'gbk' ? 'gbk' : 'utf-8',
+        telnet_auto_login: Boolean(item.telnet_auto_login),
+        notes: String(item.notes || ''),
+      }));
+    }
+
+    const pathMap = buildGroupPathMap(parsed.groups || []);
+    return (parsed.sessions || []).map((s) => ({
+      group_path: s.group_path ?? (s.group_id ? pathMap.get(s.group_id) || '' : ''),
+      name: String(s.name || s.host || ''),
+      protocol: s.protocol === 'telnet' ? 'telnet' : 'ssh',
+      host: String(s.host || ''),
+      port: Number(s.port) || (s.protocol === 'telnet' ? 23 : 22),
+      username: String(s.username || ''),
+      auth_type: s.auth_type || 'password',
+      password: s.password ? String(s.password) : '',
+      legacy_ssh: Boolean(s.legacy_ssh),
+      encoding: s.encoding === 'gbk' ? 'gbk' : 'utf-8',
+      telnet_auto_login: Boolean(s.telnet_auto_login),
+      notes: String(s.notes || ''),
+    }));
+  }
+
+  const rows = parseCSVRows(trimmed);
+  if (rows.length < 2) return [];
+  const header = rows[0].map((h) => h.trim().toLowerCase());
+  const idx = (name: string) => header.indexOf(name);
+
+  return rows.slice(1).map((cols) => {
+    const get = (name: string) => {
+      const i = idx(name);
+      return i >= 0 && i < cols.length ? cols[i].trim() : '';
+    };
+    const proto = get('protocol').toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
+    const portNum = Number(get('port')) || (proto === 'telnet' ? 23 : 22);
+    return {
+      group_path: get('group_path') || get('group'),
+      name: get('name') || get('host'),
+      protocol: proto,
+      host: get('host'),
+      port: portNum,
+      username: get('username'),
+      auth_type: 'password',
+      password: get('password'),
+      legacy_ssh: toBool(get('legacy_ssh')),
+      encoding: get('encoding').toLowerCase() === 'gbk' ? 'gbk' : 'utf-8',
+      telnet_auto_login: toBool(get('telnet_auto_login')),
+      notes: get('notes'),
+    };
+  });
+}
+
+export const CSV_TEMPLATE_SAMPLE =
+  '\uFEFFgroup_path,name,protocol,host,port,username,password,legacy_ssh,encoding,telnet_auto_login,notes\r\n' +
+  '核心机房/汇聚层,Core-SW-01,ssh,192.168.10.1,22,admin,,1,utf-8,0,核心汇聚交换机\r\n' +
+  '核心机房/接入层,Access-SW-02,telnet,192.168.10.2,23,netops,,0,gbk,1,老旧接入交换机\r\n';

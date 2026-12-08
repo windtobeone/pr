@@ -76,8 +76,15 @@ func New(cfg *config.Config, store *db.Store) (*Server, error) {
 
 	mux.Handle("GET /api/v1/sessions", s.requireAuth(http.HandlerFunc(s.handleListSessions)))
 	mux.Handle("POST /api/v1/sessions", s.requireAuth(http.HandlerFunc(s.handleCreateSession)))
+	mux.Handle("GET /api/v1/sessions/export", s.requireAuth(http.HandlerFunc(s.handleExportSessions)))
+	mux.Handle("POST /api/v1/sessions/import", s.requireAuth(http.HandlerFunc(s.handleImportSessions)))
 	mux.Handle("PUT /api/v1/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateSession)))
 	mux.Handle("DELETE /api/v1/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteSession)))
+
+	mux.Handle("GET /api/v1/commands", s.requireAuth(http.HandlerFunc(s.handleListCommands)))
+	mux.Handle("POST /api/v1/commands", s.requireAuth(http.HandlerFunc(s.handleCreateCommand)))
+	mux.Handle("PUT /api/v1/commands/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateCommand)))
+	mux.Handle("DELETE /api/v1/commands/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteCommand)))
 
 	mux.Handle("POST /api/v1/terminal/tickets", s.requireAuth(http.HandlerFunc(s.handleCreateTicket)))
 	mux.Handle("GET /api/v1/ws/terminal", s.requireAuth(http.HandlerFunc(s.handleTerminalWS)))

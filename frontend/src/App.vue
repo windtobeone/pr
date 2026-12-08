@@ -10,7 +10,7 @@
       :user="currentUser"
       :split-mode="splitMode"
       :multi-exec-enabled="multiExecEnabled"
-      @new-session="openNewSessionModal"
+      @new-session="openNewSessionModal(null)"
       @quick-connect="showQuickConnect = true"
       @change-split="changeSplitMode"
       @toggle-multiexec="multiExecEnabled = !multiExecEnabled"
@@ -38,9 +38,11 @@
         @edit-group="handleEditGroup"
         @delete-group="handleDeleteGroup"
         @new-session="openNewSessionModal"
+        @clone-session="openCloneSessionModal"
         @edit-session="openEditSessionModal"
         @delete-session="handleDeleteSession"
         @connect-session="connectSavedSession"
+        @open-import-export="showImportExport = true"
       />
 
       <TerminalStage
@@ -50,13 +52,19 @@
         :focused-pane="focusedPane"
         :active-tab-by-pane="activeTabByPane"
         :multi-exec-enabled="multiExecEnabled"
+        :quick-commands="quickCommands"
         @focus-pane="(p) => (focusedPane = p)"
         @select-tab="(p, id) => (activeTabByPane[p] = id)"
         @close-tab="closeTab"
+        @close-other-tabs="closeOtherTabs"
+        @close-all-tabs="closeAllTabs"
         @move-tab-pane="moveTabPane"
+        @reconnect-tab="reconnectTab"
+        @duplicate-tab="duplicateTab"
         @tab-state-change="updateTabState"
         @toggle-tab-multiexec="toggleTabMultiExec"
         @select-all-multiexec="selectAllMultiExec"
+        @refresh-commands="loadQuickCommands"
       />
     </main>
 
@@ -64,6 +72,8 @@
       v-if="showSessionModal"
       :groups="groups"
       :editing-session="editingSession"
+      :cloning-session="cloningSession"
+      :default-group-id="defaultSessionGroupId"
       @close="showSessionModal = false"
       @saved="onSessionSaved"
     />
@@ -72,6 +82,12 @@
       v-if="showQuickConnect"
       @close="showQuickConnect = false"
       @connected="onQuickConnected"
+    />
+
+    <ImportExportModal
+      v-if="showImportExport"
+      @close="showImportExport = false"
+      @imported="loadInventory"
     />
 
     <AuditModal v-if="showAudit" @close="showAudit = false" />
@@ -107,6 +123,7 @@ import { api, ApiError } from './api/client';
 import AuditModal from './components/AuditModal.vue';
 import DialogModal from './components/DialogModal.vue';
 import HelpModal from './components/HelpModal.vue';
+import ImportExportModal from './components/ImportExportModal.vue';
 import LoginView from './components/LoginView.vue';
 import QuickConnectModal from './components/QuickConnectModal.vue';
 import SessionModal from './components/SessionModal.vue';
@@ -119,6 +136,7 @@ import type {
   AuthUser,
   DeviceSession,
   OpenTerminalTab,
+  QuickCommand,
   QuickConnectPayload,
   SessionGroup,
   SplitMode,
@@ -132,6 +150,7 @@ const bannerError = ref('');
 
 const groups = ref<SessionGroup[]>([]);
 const sessions = ref<DeviceSession[]>([]);
+const quickCommands = ref<QuickCommand[]>([]);
 
 const splitMode = ref<SplitMode>('1x1');
 const focusedPane = ref(0);
@@ -141,7 +160,10 @@ const activeTabByPane = reactive<Record<number, string>>({});
 
 const showSessionModal = ref(false);
 const editingSession = ref<DeviceSession | null>(null);
+const cloningSession = ref<DeviceSession | null>(null);
+const defaultSessionGroupId = ref<number | null>(null);
 const showQuickConnect = ref(false);
+const showImportExport = ref(false);
 const showAudit = ref(false);
 const showSettings = ref(false);
 const showHelp = ref(false);
@@ -181,11 +203,21 @@ async function bootstrap() {
 
 async function loadInventory() {
   try {
-    const [gRes, sRes] = await Promise.all([api.listGroups(), api.listSessions()]);
+    const [gRes, sRes, cRes] = await Promise.all([api.listGroups(), api.listSessions(), api.listCommands()]);
     groups.value = gRes.groups;
     sessions.value = sRes.sessions;
+    quickCommands.value = cRes.commands;
   } catch (err) {
     bannerError.value = err instanceof ApiError ? err.message : '加载设备列表失败';
+  }
+}
+
+async function loadQuickCommands() {
+  try {
+    const cRes = await api.listCommands();
+    quickCommands.value = cRes.commands;
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '加载快捷命令失败';
   }
 }
 
@@ -205,13 +237,24 @@ async function handleLogout() {
   currentUser.value = null;
 }
 
-function openNewSessionModal() {
+function openNewSessionModal(groupId: number | null = null) {
   editingSession.value = null;
+  cloningSession.value = null;
+  defaultSessionGroupId.value = groupId;
+  showSessionModal.value = true;
+}
+
+function openCloneSessionModal(sess: DeviceSession) {
+  editingSession.value = null;
+  cloningSession.value = sess;
+  defaultSessionGroupId.value = sess.group_id;
   showSessionModal.value = true;
 }
 
 function openEditSessionModal(sess: DeviceSession) {
   editingSession.value = sess;
+  cloningSession.value = null;
+  defaultSessionGroupId.value = sess.group_id;
   showSessionModal.value = true;
 }
 
@@ -220,17 +263,17 @@ async function onSessionSaved() {
   await loadInventory();
 }
 
-function handleNewGroup() {
+function handleNewGroup(parentId: number | null = null) {
   dialogState.value = {
     mode: 'prompt',
-    title: '新建设备分组',
+    title: parentId ? '新建子分组' : '新建设备分组',
     inputLabel: '分组名称',
     initialValue: '',
     placeholder: '例如：核心交换机 / 接入层',
     confirmText: '创建',
     onConfirm: async (name: string) => {
       try {
-        await api.createGroup({ name });
+        await api.createGroup({ name, parent_id: parentId });
         await loadInventory();
       } catch (err) {
         bannerError.value = err instanceof ApiError ? err.message : '创建分组失败';
@@ -266,7 +309,7 @@ function handleDeleteGroup(group: SessionGroup) {
   dialogState.value = {
     mode: 'confirm',
     title: '确认删除分组',
-    message: `确定删除分组 "${group.name}"？（组内设备将保留并移至「未分组会话」）`,
+    message: `确定删除分组 "${group.name}"？（其子分组将被级联删除，组内设备将保留并移至「未分组会话」）`,
     confirmText: '确认删除',
     danger: true,
     onConfirm: async () => {
@@ -315,9 +358,17 @@ function openTerminalTab(meta: {
   legacySsh: boolean;
   notes: string;
   ticket: string;
+  sourceSessionId?: number;
+  quickSpec?: QuickConnectPayload;
+  paneIndex?: number;
 }) {
   const maxPanes = splitMode.value === '2x2' ? 4 : splitMode.value === '1x1' ? 1 : 2;
-  const targetPane = focusedPane.value < maxPanes ? focusedPane.value : 0;
+  const targetPane =
+    typeof meta.paneIndex === 'number' && meta.paneIndex < maxPanes
+      ? meta.paneIndex
+      : focusedPane.value < maxPanes
+        ? focusedPane.value
+        : 0;
   const tabId = `tab-${tabCounter++}`;
 
   openTabs.value.push({
@@ -330,6 +381,8 @@ function openTerminalTab(meta: {
     legacySsh: meta.legacySsh,
     notes: meta.notes,
     ticket: meta.ticket,
+    sourceSessionId: meta.sourceSessionId,
+    quickSpec: meta.quickSpec,
     paneIndex: targetPane,
     state: 'connecting',
     multiExecSelected: true,
@@ -351,6 +404,7 @@ async function connectSavedSession(sess: DeviceSession) {
       legacySsh: sess.legacy_ssh,
       notes: sess.notes,
       ticket: res.ticket,
+      sourceSessionId: sess.id,
     });
   } catch (err) {
     bannerError.value = err instanceof ApiError ? err.message : '创建终端连接失败';
@@ -368,7 +422,55 @@ function onQuickConnected(payload: { ticket: string; spec: QuickConnectPayload }
     legacySsh: payload.spec.legacy_ssh,
     notes: payload.spec.notes || '',
     ticket: payload.ticket,
+    quickSpec: { ...payload.spec },
   });
+}
+
+async function issueTicketForTab(tab: OpenTerminalTab): Promise<string> {
+  if (tab.sourceSessionId) {
+    const res = await api.createTicketFromSession(tab.sourceSessionId);
+    return res.ticket;
+  }
+  if (tab.quickSpec) {
+    const res = await api.createTicketQuick(tab.quickSpec);
+    return res.ticket;
+  }
+  throw new Error('Missing connection source for tab');
+}
+
+async function reconnectTab(tabId: string) {
+  const tab = openTabs.value.find((t) => t.tabId === tabId);
+  if (!tab) return;
+  try {
+    const ticket = await issueTicketForTab(tab);
+    tab.ticket = ticket;
+    terminalStageRef.value?.reconnectTabWithTicket(tabId, ticket);
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '重连申请票据失败';
+  }
+}
+
+async function duplicateTab(tabId: string) {
+  const tab = openTabs.value.find((t) => t.tabId === tabId);
+  if (!tab) return;
+  try {
+    const ticket = await issueTicketForTab(tab);
+    openTerminalTab({
+      title: tab.title,
+      protocol: tab.protocol,
+      host: tab.host,
+      port: tab.port,
+      encoding: tab.encoding,
+      legacySsh: tab.legacySsh,
+      notes: tab.notes,
+      ticket,
+      sourceSessionId: tab.sourceSessionId,
+      quickSpec: tab.quickSpec ? { ...tab.quickSpec } : undefined,
+      paneIndex: tab.paneIndex,
+    });
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '复制标签页失败';
+  }
 }
 
 function closeTab(tabId: string) {
@@ -384,6 +486,24 @@ function closeTab(tabId: string) {
     } else {
       delete activeTabByPane[removed.paneIndex];
     }
+  }
+}
+
+function closeOtherTabs(tabId: string) {
+  const keep = openTabs.value.find((t) => t.tabId === tabId);
+  if (!keep) return;
+  openTabs.value = [keep];
+  for (const k of Object.keys(activeTabByPane)) {
+    delete activeTabByPane[Number(k)];
+  }
+  activeTabByPane[keep.paneIndex] = keep.tabId;
+  focusedPane.value = keep.paneIndex;
+}
+
+function closeAllTabs() {
+  openTabs.value = [];
+  for (const k of Object.keys(activeTabByPane)) {
+    delete activeTabByPane[Number(k)];
   }
 }
 
@@ -445,7 +565,6 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   const key = e.key.toLowerCase();
   const ctrlOrMeta = e.ctrlKey || e.metaKey;
 
-  // Global font zoom capture so Ctrl+= / Ctrl+- / Ctrl+0 adjust terminal font instead of browser page zoom
   if (
     ctrlOrMeta &&
     !e.altKey &&
@@ -477,7 +596,6 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return;
   }
 
-  // Fallback Ctrl+Shift+F for environments where OS/IME doesn't intercept it
   if (ctrlOrMeta && e.shiftKey && !e.altKey && key === 'f') {
     e.preventDefault();
     e.stopPropagation();
@@ -544,4 +662,3 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 </script>
-

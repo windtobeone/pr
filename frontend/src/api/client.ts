@@ -3,6 +3,8 @@ import type {
   AuthUser,
   AuditLog,
   DeviceSession,
+  ImportSessionItem,
+  QuickCommand,
   QuickConnectPayload,
   SessionFormPayload,
   SessionGroup,
@@ -143,6 +145,58 @@ export const api = {
   deleteSession(id: number): Promise<{ status: string }> {
     return request(`/api/v1/sessions/${id}`, { method: 'DELETE' });
   },
+  exportSessions(): Promise<{
+    version: number;
+    exported_at: string;
+    groups: SessionGroup[];
+    sessions: DeviceSession[];
+  }> {
+    return request('/api/v1/sessions/export');
+  },
+  importSessions(items: ImportSessionItem[]): Promise<{
+    created: number;
+    groups_created: number;
+    errors: string[];
+  }> {
+    return request('/api/v1/sessions/import', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    });
+  },
+
+  listCommands(): Promise<{ commands: QuickCommand[] }> {
+    return request('/api/v1/commands');
+  },
+  createCommand(payload: {
+    name: string;
+    command: string;
+    append_newline: boolean;
+    category: string;
+    sort_order?: number;
+  }): Promise<QuickCommand> {
+    return request('/api/v1/commands', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCommand(
+    id: number,
+    payload: {
+      name: string;
+      command: string;
+      append_newline: boolean;
+      category: string;
+      sort_order?: number;
+    },
+  ): Promise<QuickCommand> {
+    return request(`/api/v1/commands/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteCommand(id: number): Promise<{ status: string }> {
+    return request(`/api/v1/commands/${id}`, { method: 'DELETE' });
+  },
 
   createTicketFromSession(session_id: number): Promise<{ ticket: string; expires_in: number }> {
     return request('/api/v1/terminal/tickets', {
@@ -179,4 +233,3 @@ export function buildTerminalWSUrl(ticket: string, cols: number, rows: number): 
   });
   return `${proto}//${window.location.host}/api/v1/ws/terminal?${params.toString()}`;
 }
-

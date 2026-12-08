@@ -81,10 +81,13 @@
             <span>允许 Ctrl+V 直接粘贴（关闭则仅用 Ctrl+Shift+V / Shift+Insert，适合重度 vim 用户）</span>
           </label>
 
-          <label class="checkbox-row">
-            <input v-model="terminalPrefs.rightClickPaste" type="checkbox" />
-            <span>鼠标右键直接粘贴（需在 HTTPS 或 localhost 下使用；HTTP 下可用 Ctrl+V）</span>
-          </label>
+          <div class="form-group">
+            <label>终端内鼠标右键行为</label>
+            <select v-model="terminalPrefs.rightClickMode" class="input-field">
+              <option value="paste">直接粘贴剪贴板（MobaXterm 经典习惯）</option>
+              <option value="menu">弹出深色功能菜单（复制 / 粘贴 / 搜索 / 清屏 / 导出日志 / 重连）</option>
+            </select>
+          </div>
 
           <div style="font-size: 11.5px; color: var(--text-secondary); line-height: 1.6; border-top: 1px solid var(--border-subtle); padding-top: 8px">
             <div><strong>快捷键速查：</strong></div>

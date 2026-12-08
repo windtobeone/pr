@@ -15,10 +15,8 @@ import { SearchAddon } from '@xterm/addon-search';
 import { buildTerminalWSUrl } from '../api/client';
 import type { OpenTerminalTab } from '../types';
 import {
-  adjustFontSize,
   copyTextToClipboard,
   readTextFromClipboard,
-  resetFontSize,
   terminalPrefs,
 } from '../utils/terminalPrefs';
 
@@ -31,11 +29,22 @@ const emit = defineEmits<{
   (e: 'user-input', tabId: string, data: string): void;
   (e: 'focus-tab', tabId: string): void;
   (e: 'toggle-search', tabId: string): void;
+  (e: 'search-results', tabId: string, resultIndex: number, resultCount: number): void;
+  (e: 'open-context-menu', tabId: string, x: number, y: number, hasSelection: boolean): void;
   (e: 'notice', message: string): void;
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
 const encoder = new TextEncoder();
+
+const searchDecorations = {
+  matchBackground: '#334155',
+  matchBorder: '#64748b',
+  matchOverviewRuler: '#64748b',
+  activeMatchBackground: '#d97706',
+  activeMatchBorder: '#fbbf24',
+  activeMatchColorOverviewRuler: '#f59e0b',
+};
 
 let term: Terminal | null = null;
 let fitAddon: FitAddon | null = null;
@@ -73,14 +82,59 @@ function clearTerminal() {
   showNotice('已清空当前终端缓冲');
 }
 
-function findNext(query: string): boolean {
-  if (!searchAddon || !query) return false;
-  return searchAddon.findNext(query, { caseSensitive: false });
+function copySelection() {
+  if (!term || !term.hasSelection()) return;
+  const sel = term.getSelection();
+  void copyTextToClipboard(sel).then((ok) => {
+    if (ok) showNotice('已复制选中内容');
+  });
+  term.clearSelection();
+}
+
+function findNext(query: string, incremental = false): boolean {
+  if (!searchAddon || !query) {
+    searchAddon?.clearDecorations();
+    emit('search-results', props.tab.tabId, -1, 0);
+    return false;
+  }
+  return searchAddon.findNext(query, {
+    caseSensitive: false,
+    incremental,
+    decorations: searchDecorations,
+  });
 }
 
 function findPrevious(query: string): boolean {
-  if (!searchAddon || !query) return false;
-  return searchAddon.findPrevious(query, { caseSensitive: false });
+  if (!searchAddon || !query) {
+    searchAddon?.clearDecorations();
+    emit('search-results', props.tab.tabId, -1, 0);
+    return false;
+  }
+  return searchAddon.findPrevious(query, {
+    caseSensitive: false,
+    decorations: searchDecorations,
+  });
+}
+
+function clearSearchHighlights() {
+  searchAddon?.clearDecorations();
+  emit('search-results', props.tab.tabId, -1, 0);
+}
+
+function exportBufferText(): string {
+  if (!term) return '';
+  const buf = term.buffer.active;
+  const lines: string[] = [];
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    if (line) {
+      lines.push(line.translateToString(true));
+    }
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines.join('\n') + (lines.length > 0 ? '\n' : '');
 }
 
 async function pasteFromClipboard() {
@@ -93,15 +147,18 @@ async function pasteFromClipboard() {
     return;
   }
   if (res.blockedByHttp) {
-    showNotice('当前 HTTP 环境浏览器禁止 JS 读取剪贴板，请使用 Ctrl+V 粘贴（通过 VPS HTTPS 访问后右键粘贴自动可用）');
+    showNotice('当前 HTTP 环境浏览器禁止 JS 读取剪贴板，请使用 Ctrl+V 粘贴（使用 HTTPS 访问后可用）');
   } else {
     showNotice('无法读取剪贴板，请检查浏览器权限或使用 Ctrl+V 粘贴');
   }
 }
 
 function handleContextMenu(e: MouseEvent) {
-  if (!terminalPrefs.rightClickPaste) return;
   e.preventDefault();
+  if (terminalPrefs.rightClickMode === 'menu') {
+    emit('open-context-menu', props.tab.tabId, e.clientX, e.clientY, term?.hasSelection() ?? false);
+    return;
+  }
   focusTerminal();
   void pasteFromClipboard();
 }
@@ -111,8 +168,81 @@ function handleWheel(e: WheelEvent) {
   e.preventDefault();
   e.stopPropagation();
   const delta = e.deltaY < 0 ? 1 : -1;
-  const size = adjustFontSize(delta);
-  showNotice(`终端字号: ${size}px (Ctrl+0 重置)`);
+  const current = terminalPrefs.fontSize;
+  const next = Math.min(28, Math.max(10, Math.round((current + delta) * 2) / 2));
+  terminalPrefs.fontSize = next;
+  showNotice(`终端字号: ${next}px (Ctrl+0 重置)`);
+}
+
+function connectWS(ticket: string) {
+  if (!term) return;
+  if (ws) {
+    ws.onclose = null;
+    ws.onerror = null;
+    ws.close();
+    ws = null;
+  }
+
+  emit('state-change', props.tab.tabId, 'connecting');
+  const cols = term.cols || 120;
+  const rows = term.rows || 36;
+  const wsUrl = buildTerminalWSUrl(ticket, cols, rows);
+
+  const sock = new WebSocket(wsUrl);
+  sock.binaryType = 'arraybuffer';
+  ws = sock;
+
+  sock.onmessage = (ev) => {
+    if (!term || ws !== sock) return;
+    if (ev.data instanceof ArrayBuffer) {
+      term.write(new Uint8Array(ev.data));
+      return;
+    }
+    if (typeof ev.data === 'string') {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'status') {
+          if (msg.state === 'connected') {
+            emit('state-change', props.tab.tabId, 'connected');
+            fitAndResize();
+          } else if (msg.state === 'connecting') {
+            emit('state-change', props.tab.tabId, 'connecting');
+            term.writeln(`\x1b[33m[NetOps] ${msg.message}\x1b[0m`);
+            if (props.tab.notes && !printedNoteBanner) {
+              printedNoteBanner = true;
+              term.writeln(`\x1b[36m[Note] ${props.tab.notes}\x1b[0m`);
+            }
+          } else if (msg.state === 'closed') {
+            emit('state-change', props.tab.tabId, 'closed');
+            term.writeln(`\r\n\x1b[31m[NetOps] ${msg.message || 'Session closed'}\x1b[0m`);
+          }
+        } else if (msg.type === 'error') {
+          emit('state-change', props.tab.tabId, 'error');
+          term.writeln(`\r\n\x1b[31m[Error] ${msg.message}\x1b[0m`);
+        }
+      } catch {
+        // Ignore malformed control packet
+      }
+    }
+  };
+
+  sock.onerror = () => {
+    if (ws === sock) {
+      emit('state-change', props.tab.tabId, 'error');
+    }
+  };
+
+  sock.onclose = () => {
+    if (ws === sock && props.tab.state !== 'error') {
+      emit('state-change', props.tab.tabId, 'closed');
+    }
+  };
+}
+
+function reconnect(newTicket: string) {
+  term?.writeln('\r\n\x1b[33m[NetOps] Reconnecting...\x1b[0m');
+  connectWS(newTicket);
+  focusTerminal();
 }
 
 watch(
@@ -126,6 +256,7 @@ watch(
 
 onMounted(() => {
   term = new Terminal({
+    allowProposedApi: true,
     cursorBlink: true,
     fontSize: terminalPrefs.fontSize,
     fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
@@ -142,11 +273,14 @@ onMounted(() => {
   term.loadAddon(fitAddon);
   term.loadAddon(searchAddon);
 
+  searchAddon.onDidChangeResults((ev) => {
+    emit('search-results', props.tab.tabId, ev.resultIndex, ev.resultCount);
+  });
+
   term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
     const ctrlOrMeta = e.ctrlKey || e.metaKey;
 
-    // Allow workspace F1 / Alt shortcuts to bubble to window without sending ESC sequences to device
     if (e.key === 'F1') {
       return false;
     }
@@ -158,11 +292,7 @@ onMounted(() => {
     if (ctrlOrMeta && !e.shiftKey && !e.altKey && key === 'c') {
       if (term?.hasSelection()) {
         if (e.type === 'keydown') {
-          const sel = term.getSelection();
-          void copyTextToClipboard(sel).then((ok) => {
-            if (ok) showNotice('已复制选中内容');
-          });
-          term.clearSelection();
+          copySelection();
         }
         return false;
       }
@@ -172,11 +302,7 @@ onMounted(() => {
     // Ctrl+Shift+C or Ctrl+Insert -> copy selection
     if ((ctrlOrMeta && e.shiftKey && key === 'c') || (e.ctrlKey && !e.shiftKey && e.key === 'Insert')) {
       if (e.type === 'keydown' && term?.hasSelection()) {
-        const sel = term.getSelection();
-        void copyTextToClipboard(sel).then((ok) => {
-          if (ok) showNotice('已复制选中内容');
-        });
-        term.clearSelection();
+        copySelection();
       }
       return false;
     }
@@ -198,12 +324,10 @@ onMounted(() => {
       return false;
     }
 
-    // Ctrl+Shift+F -> handled globally in capture phase; prevent xterm from emitting control char
     if (ctrlOrMeta && e.shiftKey && key === 'f') {
       return false;
     }
 
-    // Ctrl+Shift+K -> clear local scrollback buffer
     if (ctrlOrMeta && e.shiftKey && key === 'k') {
       if (e.type === 'keydown') {
         e.preventDefault();
@@ -212,7 +336,6 @@ onMounted(() => {
       return false;
     }
 
-    // Ctrl+= / Ctrl+- / Ctrl+0 -> handled globally in capture phase; prevent xterm side effects
     if (
       ctrlOrMeta &&
       !e.altKey &&
@@ -246,56 +369,7 @@ onMounted(() => {
     }
   });
 
-  const cols = term.cols || 120;
-  const rows = term.rows || 36;
-  const wsUrl = buildTerminalWSUrl(props.tab.ticket, cols, rows);
-
-  ws = new WebSocket(wsUrl);
-  ws.binaryType = 'arraybuffer';
-
-  ws.onmessage = (ev) => {
-    if (!term) return;
-    if (ev.data instanceof ArrayBuffer) {
-      term.write(new Uint8Array(ev.data));
-      return;
-    }
-    if (typeof ev.data === 'string') {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'status') {
-          if (msg.state === 'connected') {
-            emit('state-change', props.tab.tabId, 'connected');
-            fitAndResize();
-          } else if (msg.state === 'connecting') {
-            emit('state-change', props.tab.tabId, 'connecting');
-            term.writeln(`\x1b[33m[NetOps] ${msg.message}\x1b[0m`);
-            if (props.tab.notes && !printedNoteBanner) {
-              printedNoteBanner = true;
-              term.writeln(`\x1b[36m[Note] ${props.tab.notes}\x1b[0m`);
-            }
-          } else if (msg.state === 'closed') {
-            emit('state-change', props.tab.tabId, 'closed');
-            term.writeln(`\r\n\x1b[31m[NetOps] ${msg.message || 'Session closed'}\x1b[0m`);
-          }
-        } else if (msg.type === 'error') {
-          emit('state-change', props.tab.tabId, 'error');
-          term.writeln(`\r\n\x1b[31m[Error] ${msg.message}\x1b[0m`);
-        }
-      } catch {
-        // Ignore malformed control packet
-      }
-    }
-  };
-
-  ws.onerror = () => {
-    emit('state-change', props.tab.tabId, 'error');
-  };
-
-  ws.onclose = () => {
-    if (props.tab.state !== 'error') {
-      emit('state-change', props.tab.tabId, 'closed');
-    }
-  };
+  connectWS(props.tab.ticket);
 
   term.onData((data) => {
     sendRaw(data);
@@ -331,7 +405,12 @@ defineExpose({
   fitAndResize,
   focusTerminal,
   clearTerminal,
+  copySelection,
+  pasteFromClipboard,
   findNext,
   findPrevious,
+  clearSearchHighlights,
+  exportBufferText,
+  reconnect,
 });
 </script>

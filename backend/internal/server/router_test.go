@@ -287,5 +287,86 @@ func TestFullWorkflowAuth2FASessionsWSAndAudit(t *testing.T) {
 	if !strings.Contains(trResp.Content, "Vlan1 up up") {
 		t.Fatalf("expected transcript content to include command output, got %q", trResp.Content)
 	}
+
+	// 7. Quick Commands CRUD (seeded defaults + create + update + delete)
+	var cmdsResp struct {
+		Commands []db.QuickCommand `json:"commands"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/commands", nil, &cmdsResp); code != http.StatusOK {
+		t.Fatalf("list commands code=%d", code)
+	}
+	if len(cmdsResp.Commands) < 4 {
+		t.Fatalf("expected seeded default quick commands, got %d", len(cmdsResp.Commands))
+	}
+
+	var createdCmd db.QuickCommand
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/commands", map[string]any{
+		"name":           "Show Run",
+		"command":        "show running-config",
+		"append_newline": true,
+		"category":       "思科",
+	}, &createdCmd); code != http.StatusCreated {
+		t.Fatalf("create command code=%d", code)
+	}
+	if code := doJSON(t, client, http.MethodPut, fmt.Sprintf("%s/api/v1/commands/%d", ts.URL, createdCmd.ID), map[string]any{
+		"name":           "Show Run Updated",
+		"command":        "show running-config | inc interface",
+		"append_newline": false,
+		"category":       "思科",
+	}, &createdCmd); code != http.StatusOK {
+		t.Fatalf("update command code=%d", code)
+	}
+	if createdCmd.AppendNewline {
+		t.Fatalf("expected append_newline=false after update")
+	}
+	if code := doJSON(t, client, http.MethodDelete, fmt.Sprintf("%s/api/v1/commands/%d", ts.URL, createdCmd.ID), nil, nil); code != http.StatusOK {
+		t.Fatalf("delete command code=%d", code)
+	}
+
+	// 8. Batch Import with nested group_path & Export verification
+	var importResp struct {
+		Created       int      `json:"created"`
+		GroupsCreated int      `json:"groups_created"`
+		Errors        []string `json:"errors"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions/import", map[string]any{
+		"items": []map[string]any{
+			{
+				"group_path": "DC-East/Core",
+				"name":       "Core-R1",
+				"protocol":   "ssh",
+				"host":       "10.10.1.1",
+				"port":       22,
+				"username":   "netops",
+				"password":   "Imp0rtPass!",
+				"legacy_ssh": true,
+				"encoding":   "utf-8",
+				"notes":      "Imported core router",
+			},
+			{
+				"group_path": "DC-East/Core",
+				"name":       "Invalid-NoHost",
+				"protocol":   "ssh",
+				"host":       "",
+			},
+		},
+	}, &importResp); code != http.StatusOK {
+		t.Fatalf("import sessions code=%d", code)
+	}
+	if importResp.Created != 1 || importResp.GroupsCreated != 2 || len(importResp.Errors) != 1 {
+		t.Fatalf("unexpected importResp: %+v", importResp)
+	}
+
+	var exportResp struct {
+		Version  int                `json:"version"`
+		Groups   []db.SessionGroup  `json:"groups"`
+		Sessions []db.DeviceSession `json:"sessions"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions/export", nil, &exportResp); code != http.StatusOK {
+		t.Fatalf("export sessions code=%d", code)
+	}
+	if exportResp.Version != 1 || len(exportResp.Sessions) < 2 || len(exportResp.Groups) < 3 {
+		t.Fatalf("unexpected exportResp counts: groups=%d sessions=%d", len(exportResp.Groups), len(exportResp.Sessions))
+	}
 }
 

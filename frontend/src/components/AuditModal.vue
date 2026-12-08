@@ -17,6 +17,7 @@
             <option value="session_create">新建会话</option>
             <option value="session_update">修改会话</option>
             <option value="session_delete">删除会话</option>
+            <option value="session_import">批量导入</option>
           </select>
           <button class="btn btn-sm" @click="loadLogs">刷新</button>
         </div>
@@ -59,13 +60,18 @@
         </div>
 
         <div v-if="transcriptLog" style="display: flex; flex-direction: column; gap: 6px">
-          <div style="display: flex; align-items: center; justify-content: space-between">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
             <span style="font-weight: 600; font-size: 12.5px">
               终端转录 #{{ transcriptLog.id }} — {{ transcriptLog.target }}
             </span>
-            <button class="btn btn-sm" @click="transcriptLog = null">关闭转录</button>
+            <div style="display: flex; align-items: center; gap: 6px">
+              <button class="btn btn-sm" @click="showRawTranscript = !showRawTranscript">
+                {{ showRawTranscript ? '切换为纯文本 (去 ANSI)' : '查看原始输出流' }}
+              </button>
+              <button class="btn btn-sm" @click="transcriptLog = null">关闭转录</button>
+            </div>
           </div>
-          <pre class="transcript-pre">{{ transcriptContent || '（无输出内容）' }}</pre>
+          <pre class="transcript-pre">{{ displayedTranscript || '（无输出内容）' }}</pre>
         </div>
       </div>
 
@@ -77,9 +83,10 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { api, ApiError } from '../api/client';
 import type { AuditLog } from '../types';
+import { stripAnsiTranscript } from '../utils/ansiClean';
 
 defineEmits<{
   (e: 'close'): void;
@@ -91,6 +98,12 @@ const actionFilter = ref('');
 const errorMsg = ref('');
 const transcriptLog = ref<AuditLog | null>(null);
 const transcriptContent = ref('');
+const showRawTranscript = ref(false);
+
+const displayedTranscript = computed(() => {
+  if (!transcriptContent.value) return '';
+  return showRawTranscript.value ? transcriptContent.value : stripAnsiTranscript(transcriptContent.value);
+});
 
 function formatTime(iso: string): string {
   return iso.replace('T', ' ').replace('Z', '').slice(0, 19);

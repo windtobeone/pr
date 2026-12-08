@@ -96,8 +96,61 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+
+CREATE TABLE IF NOT EXISTS quick_commands (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	command TEXT NOT NULL,
+	append_newline INTEGER NOT NULL DEFAULT 1,
+	category TEXT NOT NULL DEFAULT '通用',
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 `
-	_, err := s.DB.Exec(schema)
-	return err
+	if _, err := s.DB.Exec(schema); err != nil {
+		return err
+	}
+	return s.seedDefaultQuickCommands()
+}
+
+func (s *Store) seedDefaultQuickCommands() error {
+	var exists int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM app_meta WHERE key = 'seeded_quick_commands'`).Scan(&exists)
+	if err != nil || exists > 0 {
+		return err
+	}
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	defaults := []struct {
+		name, cmd, cat string
+		order          int
+	}{
+		{"华为/H3C 取消分页", "screen-length 0 temporary", "华为/H3C", 10},
+		{"思科关闭分页", "terminal length 0", "思科", 20},
+		{"华为查看接口摘要", "display ip interface brief", "华为/H3C", 30},
+		{"Linux 路由表", "ip route", "Linux", 40},
+	}
+	for _, d := range defaults {
+		if _, err := tx.Exec(
+			`INSERT INTO quick_commands (name, command, append_newline, category, sort_order, created_at) VALUES (?, ?, 1, ?, ?, CURRENT_TIMESTAMP)`,
+			d.name, d.cmd, d.cat, d.order,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO app_meta (key, value) VALUES ('seeded_quick_commands', '1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 

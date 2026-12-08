@@ -67,6 +67,17 @@ type AuditLog struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// QuickCommand represents a reusable operator command snippet.
+type QuickCommand struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Command       string    `json:"command"`
+	AppendNewline bool      `json:"append_newline"`
+	Category      string    `json:"category"`
+	SortOrder     int       `json:"sort_order"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // CountUsers returns the number of registered users.
 func (s *Store) CountUsers() (int, error) {
 	var count int
@@ -472,5 +483,117 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// ListQuickCommands returns all quick commands ordered by sort_order then id.
+func (s *Store) ListQuickCommands() ([]QuickCommand, error) {
+	rows, err := s.DB.Query(`
+SELECT id, name, command, append_newline, category, sort_order, created_at
+FROM quick_commands
+ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cmds := make([]QuickCommand, 0)
+	for rows.Next() {
+		var c QuickCommand
+		var nl int
+		if err := rows.Scan(&c.ID, &c.Name, &c.Command, &nl, &c.Category, &c.SortOrder, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		c.AppendNewline = nl != 0
+		cmds = append(cmds, c)
+	}
+	return cmds, rows.Err()
+}
+
+// GetQuickCommand returns a quick command by ID.
+func (s *Store) GetQuickCommand(id int64) (*QuickCommand, error) {
+	var c QuickCommand
+	var nl int
+	err := s.DB.QueryRow(`
+SELECT id, name, command, append_newline, category, sort_order, created_at
+FROM quick_commands WHERE id = ?`, id).
+		Scan(&c.ID, &c.Name, &c.Command, &nl, &c.Category, &c.SortOrder, &c.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.AppendNewline = nl != 0
+	return &c, nil
+}
+
+// CreateQuickCommand inserts a new quick command.
+func (s *Store) CreateQuickCommand(name, command string, appendNewline bool, category string, sortOrder int) (*QuickCommand, error) {
+	now := time.Now().UTC()
+	res, err := s.DB.Exec(
+		`INSERT INTO quick_commands (name, command, append_newline, category, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		name, command, boolToInt(appendNewline), category, sortOrder, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return s.GetQuickCommand(id)
+}
+
+// UpdateQuickCommand updates an existing quick command.
+func (s *Store) UpdateQuickCommand(id int64, name, command string, appendNewline bool, category string, sortOrder int) (*QuickCommand, error) {
+	res, err := s.DB.Exec(
+		`UPDATE quick_commands SET name = ?, command = ?, append_newline = ?, category = ?, sort_order = ? WHERE id = ?`,
+		name, command, boolToInt(appendNewline), category, sortOrder, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetQuickCommand(id)
+}
+
+// DeleteQuickCommand removes a quick command by ID.
+func (s *Store) DeleteQuickCommand(id int64) error {
+	res, err := s.DB.Exec(`DELETE FROM quick_commands WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FindGroupByNameAndParent finds an existing group under parentID (or root if parentID is nil).
+func (s *Store) FindGroupByNameAndParent(name string, parentID *int64) (*SessionGroup, error) {
+	var row *sql.Row
+	if parentID == nil {
+		row = s.DB.QueryRow(`SELECT id, name, parent_id, sort_order, created_at FROM session_groups WHERE name = ? AND parent_id IS NULL LIMIT 1`, name)
+	} else {
+		row = s.DB.QueryRow(`SELECT id, name, parent_id, sort_order, created_at FROM session_groups WHERE name = ? AND parent_id = ? LIMIT 1`, name, *parentID)
+	}
+	var g SessionGroup
+	var pid sql.NullInt64
+	err := row.Scan(&g.ID, &g.Name, &pid, &g.SortOrder, &g.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if pid.Valid {
+		v := pid.Int64
+		g.ParentID = &v
+	}
+	return &g, nil
 }
 
