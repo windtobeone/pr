@@ -26,7 +26,7 @@ ENV LISTEN_ADDR=127.0.0.1:8080 \
     DATA_DIR=/app/data
 
 VOLUME ["/app/data"]
-EXPOSE 8080
+EXPOSE 8080 9443
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/api/v1/health || exit 1

@@ -146,8 +146,11 @@ onMounted(() => {
     const key = e.key.toLowerCase();
     const ctrlOrMeta = e.ctrlKey || e.metaKey;
 
-    // Allow workspace Alt shortcuts to bubble to window without sending ESC sequences to device
-    if (e.altKey && !ctrlOrMeta && ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'w', 'q', 'm'].includes(key)) {
+    // Allow workspace F1 / Alt shortcuts to bubble to window without sending ESC sequences to device
+    if (e.key === 'F1') {
+      return false;
+    }
+    if (e.altKey && !ctrlOrMeta && ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'w', 'q', 'm', 'h'].includes(key)) {
       return false;
     }
 

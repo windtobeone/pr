@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"netops-bastion/internal/config"
+	"netops-bastion/internal/crypto"
 	"netops-bastion/internal/db"
 	"netops-bastion/internal/server"
 )
@@ -38,8 +40,37 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	var tlsServer *http.Server
+	if cfg.TLSListenAddr != "" {
+		cert, desc, certErr := crypto.EnsureTLSCertificate(
+			cfg.DataDir,
+			cfg.TLSCertFile,
+			cfg.TLSKeyFile,
+			cfg.AutoSelfSignedTLS,
+			cfg.TLSExtraHosts,
+		)
+		if certErr != nil {
+			log.Fatalf("tls init error: %v", certErr)
+		}
+		tlsServer = &http.Server{
+			Addr:              cfg.TLSListenAddr,
+			Handler:           srv.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			TLSConfig: &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS12,
+			},
+		}
+		go func() {
+			log.Printf("NetOps Bastion HTTPS listening on %s (%s)", cfg.TLSListenAddr, desc)
+			if err := tlsServer.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("tls listen error: %v", err)
+			}
+		}()
+	}
+
 	go func() {
-		log.Printf("NetOps Bastion listening on %s (data_dir=%s)", cfg.ListenAddr, cfg.DataDir)
+		log.Printf("NetOps Bastion HTTP listening on %s (data_dir=%s)", cfg.ListenAddr, cfg.DataDir)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("listen error: %v", err)
 		}
@@ -53,7 +84,11 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(ctx); err != nil {
-		log.Printf("graceful shutdown error: %v", err)
+		log.Printf("http shutdown error: %v", err)
+	}
+	if tlsServer != nil {
+		if err := tlsServer.Shutdown(ctx); err != nil {
+			log.Printf("tls shutdown error: %v", err)
+		}
 	}
 }
-

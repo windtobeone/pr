@@ -43,9 +43,14 @@
         <span class="tool-label">Audit</span>
       </button>
 
-      <button class="tool-btn" title="账号密码与 2FA 安全设置" @click="$emit('open-settings')">
+      <button class="tool-btn" title="账号密码、2FA 与终端快捷键设置" @click="$emit('open-settings')">
         <span class="tool-icon">🛡️</span>
         <span class="tool-label">Settings</span>
+      </button>
+
+      <button class="tool-btn" title="查看快捷键说明与使用帮助 (F1 / Alt+H)" @click="$emit('open-help')">
+        <span class="tool-icon">❓</span>
+        <span class="tool-label">Help</span>
       </button>
     </div>
 
@@ -77,6 +82,7 @@ defineEmits<{
   (e: 'toggle-multiexec'): void;
   (e: 'open-audit'): void;
   (e: 'open-settings'): void;
+  (e: 'open-help'): void;
   (e: 'logout'): void;
 }>();
 

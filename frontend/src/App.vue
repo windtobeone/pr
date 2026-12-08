@@ -16,6 +16,7 @@
       @toggle-multiexec="multiExecEnabled = !multiExecEnabled"
       @open-audit="showAudit = true"
       @open-settings="showSettings = true"
+      @open-help="showHelp = true"
       @logout="handleLogout"
     />
 
@@ -80,6 +81,8 @@
       @close="showSettings = false"
       @user-updated="(u) => (currentUser = u)"
     />
+
+    <HelpModal v-if="showHelp" @close="showHelp = false" />
   </div>
 </template>
 
@@ -87,6 +90,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { api, ApiError } from './api/client';
 import AuditModal from './components/AuditModal.vue';
+import HelpModal from './components/HelpModal.vue';
 import LoginView from './components/LoginView.vue';
 import QuickConnectModal from './components/QuickConnectModal.vue';
 import SessionModal from './components/SessionModal.vue';
@@ -123,6 +127,7 @@ const editingSession = ref<DeviceSession | null>(null);
 const showQuickConnect = ref(false);
 const showAudit = ref(false);
 const showSettings = ref(false);
+const showHelp = ref(false);
 
 let tabCounter = 1;
 
@@ -360,9 +365,20 @@ function selectAllMultiExec(checked: boolean) {
 }
 
 function handleGlobalKeydown(e: KeyboardEvent) {
-  if (!currentUser.value || !e.altKey || e.ctrlKey || e.metaKey) return;
+  if (!currentUser.value) return;
+  if (e.key === 'F1') {
+    e.preventDefault();
+    showHelp.value = !showHelp.value;
+    return;
+  }
+  if (!e.altKey || e.ctrlKey || e.metaKey) return;
   const key = e.key.toLowerCase();
 
+  if (key === 'h') {
+    e.preventDefault();
+    showHelp.value = !showHelp.value;
+    return;
+  }
   if (key === 'q') {
     e.preventDefault();
     showQuickConnect.value = true;

@@ -20,7 +20,10 @@
 [公司内网 Linux 主机: frpc 容器]
     │  本地转发 -> 127.0.0.1:8080
     ▼
-[公司内网 Linux 主机: netops-web 容器]  (推荐 network_mode: host 避免 Docker 网段冲突)
+[公司内网 Linux 主机: netops-web 容器]  (推荐 network_mode: host)
+    ├── HTTP  127.0.0.1:8080  <-- 专供 frpc 转发至甲骨文 VPS (Caddy 公网 HTTPS)
+    ├── HTTPS 0.0.0.0:9443    <-- 可选内网直连 HTTPS (自签 IP SAN 证书或企业内网证书)
+    │
     │  SSH (TCP 22/自定义) / Telnet (TCP 23/自定义)
     ▼
 [公司内网网络设备: 交换机 / 路由器 / 防火墙 / Linux 服务器]
@@ -53,7 +56,9 @@
 │   │   ├── config/config.go
 │   │   ├── crypto/
 │   │   │   ├── crypto.go
-│   │   │   └── crypto_test.go
+│   │   │   ├── crypto_test.go
+│   │   │   ├── tls.go
+│   │   │   └── tls_test.go
 │   │   ├── db/
 │   │   │   ├── db.go
 │   │   │   └── models.go
@@ -96,6 +101,7 @@
 │       │   ├── SessionModal.vue
 │       │   ├── QuickConnectModal.vue
 │       │   ├── AuditModal.vue
+│       │   ├── HelpModal.vue
 │       │   └── SettingsModal.vue
 │       └── styles/main.css
 ├── deploy/
@@ -318,7 +324,8 @@
    - `Split`: 切换布局模式（`1x1 单屏`、`1x2 左右分屏`、`2x1 上下分屏`、`2x2 四分屏`）
    - `MultiExec`: 开启/关闭批量广播执行模式
    - `Audit`: 打开审计日志与终端转录查看器
-   - `Settings`: 打开密码修改与 2FA（二维码绑定）设置弹窗
+   - `Settings`: 打开密码修改、2FA（二维码绑定）与终端交互偏好设置弹窗
+   - `Help`: 打开快捷键速查与设备连接/HTTPS 使用指南弹窗（支持 `Alt+H` 或 `F1`）
    - `Logout`: 退出登录
 2. **SessionSidebar（左侧可折叠会话树）**:
    - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组/新建会话按钮
@@ -351,11 +358,16 @@
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `LISTEN_ADDR` | `:8080` | 后端监听地址 |
-| `DATA_DIR` | `./data` | SQLite DB、自动生成的 `.master.key` 与 `transcripts/` 存放目录 |
+| `LISTEN_ADDR` | `:8080` | 后端 HTTP 监听地址（内网部署建议 `127.0.0.1:8080` 供 `frpc` 转发） |
+| `TLS_LISTEN_ADDR` | *(空，不启用)* | 可选第二监听端口，用于内网直连 HTTPS（如 `0.0.0.0:9443`） |
+| `TLS_CERT_FILE` | *(空)* | 自定义 TLS 证书 PEM 文件路径（与 `TLS_KEY_FILE` 配对） |
+| `TLS_KEY_FILE` | *(空)* | 自定义 TLS 私钥 PEM 文件路径 |
+| `AUTO_SELF_SIGNED_TLS` | `false` | 启用 `TLS_LISTEN_ADDR` 且未提供自定义证书时，自动生成含本机全部内网 IP SAN 的 ECDSA P-256 自签证书并持久化于 `DATA_DIR/certs/` |
+| `TLS_EXTRA_HOSTS` | *(空)* | 逗号分隔的额外 IP 或域名 SAN，加入自动生成的自签证书 |
+| `DATA_DIR` | `./data` | SQLite DB、自动生成的 `.master.key`、`certs/` 与 `transcripts/` 存放目录 |
 | `APP_MASTER_KEY` | *(空则自动生成)* | 32 字节 Hex/Base64 或任意长度主口令（经 SHA-256 派生为 256-bit AES 密钥） |
 | `JWT_SECRET` | *(空则自动生成)* | JWT 签名密钥（持久化于 `DATA_DIR/.jwt.secret` 保证重启会话不失效） |
-| `COOKIE_SECURE` | `false` | 经由 HTTPS（如 Caddy 反代）对外提供服务时建议设为 `true`（或自动识别 `X-Forwarded-Proto: https`） |
+| `COOKIE_SECURE` | `false` | 经由 HTTPS（VPS Caddy 或内网 TLS）对外提供服务时建议设为 `true`（`r.TLS != nil` 或 `X-Forwarded-Proto: https` 亦会自动附加 `Secure` 标记） |
 | `REQUIRE_2FA` | `false` | 设为 `true` 时前端会在未绑定 2FA 的情况下强制引导绑定 |
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | 信任 `X-Forwarded-For` / `X-Real-IP` 的代理列表 |
 

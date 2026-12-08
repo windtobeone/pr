@@ -13,13 +13,18 @@ import (
 
 // Config holds all runtime configuration loaded from environment variables.
 type Config struct {
-	ListenAddr     string
-	DataDir        string
-	MasterKey      [32]byte
-	JWTSecret      []byte
-	CookieSecure   bool
-	Require2FA     bool
-	TrustedProxies []*net.IPNet
+	ListenAddr        string
+	TLSListenAddr     string
+	TLSCertFile       string
+	TLSKeyFile        string
+	AutoSelfSignedTLS bool
+	TLSExtraHosts     []string
+	DataDir           string
+	MasterKey         [32]byte
+	JWTSecret         []byte
+	CookieSecure      bool
+	Require2FA        bool
+	TrustedProxies    []*net.IPNet
 }
 
 // Load reads configuration from environment variables and ensures persistent secrets exist.
@@ -52,14 +57,29 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		ListenAddr:     listenAddr,
-		DataDir:        dataDir,
-		MasterKey:      masterKey,
-		JWTSecret:      []byte(jwtRaw),
-		CookieSecure:   parseBoolEnv("COOKIE_SECURE"),
-		Require2FA:     parseBoolEnv("REQUIRE_2FA"),
-		TrustedProxies: trusted,
+		ListenAddr:        listenAddr,
+		TLSListenAddr:     strings.TrimSpace(os.Getenv("TLS_LISTEN_ADDR")),
+		TLSCertFile:       strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
+		TLSKeyFile:        strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
+		AutoSelfSignedTLS: parseBoolEnv("AUTO_SELF_SIGNED_TLS"),
+		TLSExtraHosts:     parseCSVEnv(os.Getenv("TLS_EXTRA_HOSTS")),
+		DataDir:           dataDir,
+		MasterKey:         masterKey,
+		JWTSecret:         []byte(jwtRaw),
+		CookieSecure:      parseBoolEnv("COOKIE_SECURE"),
+		Require2FA:        parseBoolEnv("REQUIRE_2FA"),
+		TrustedProxies:    trusted,
 	}, nil
+}
+
+func parseCSVEnv(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func getEnvOrDefault(key, def string) string {
