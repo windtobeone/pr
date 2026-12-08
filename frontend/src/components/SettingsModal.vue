@@ -7,17 +7,16 @@
       </div>
 
       <div class="modal-body">
-        <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
-        <div v-if="infoMsg" class="alert-info">{{ infoMsg }}</div>
-
         <!-- 2FA Section -->
-        <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px">
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
+        <div style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; align-items: center; justify-content: space-between">
             <strong>TOTP 双因素认证 (推荐公网访问必开)</strong>
             <span class="badge-2fa" :class="user.totp_enabled ? 'on' : 'off'">
               {{ user.totp_enabled ? '已启用' : '未启用' }}
             </span>
           </div>
+          <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
+          <div v-if="infoMsg" class="alert-info">{{ infoMsg }}</div>
 
           <template v-if="!user.totp_enabled">
             <button v-if="!pendingSecret" class="btn btn-primary btn-sm" @click="start2FASetup">
@@ -113,8 +112,14 @@
             <label>新密码 (至少 8 位)</label>
             <input v-model="newPassword" type="password" class="input-field" />
           </div>
-          <div>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <button class="btn btn-sm" type="submit">更新密码</button>
+            <span v-if="pwInfoMsg" style="font-size: 12.5px; color: #4ade80; font-weight: 500">
+              ✓ {{ pwInfoMsg }}
+            </span>
+            <span v-if="pwErrorMsg" style="font-size: 12.5px; color: #fca5a5; font-weight: 500">
+              ✕ {{ pwErrorMsg }}
+            </span>
           </div>
         </form>
       </div>
@@ -154,6 +159,8 @@ const disableCode = ref('');
 
 const currentPassword = ref('');
 const newPassword = ref('');
+const pwErrorMsg = ref('');
+const pwInfoMsg = ref('');
 
 async function start2FASetup() {
   errorMsg.value = '';
@@ -205,23 +212,23 @@ async function confirmDisable2FA() {
 }
 
 async function submitPasswordChange() {
+  pwErrorMsg.value = '';
+  pwInfoMsg.value = '';
   if (!currentPassword.value) {
-    errorMsg.value = '请输入当前密码';
+    pwErrorMsg.value = '请输入当前密码';
     return;
   }
   if (newPassword.value.length < 8) {
-    errorMsg.value = '新密码至少需要 8 位';
+    pwErrorMsg.value = '新密码至少需要 8 位';
     return;
   }
-  errorMsg.value = '';
-  infoMsg.value = '';
   try {
     await api.changePassword(currentPassword.value, newPassword.value);
     currentPassword.value = '';
     newPassword.value = '';
-    infoMsg.value = '登录密码已更新';
+    pwInfoMsg.value = '登录密码已更新';
   } catch (err) {
-    errorMsg.value = err instanceof ApiError ? err.message : '修改密码失败';
+    pwErrorMsg.value = err instanceof ApiError ? err.message : '修改密码失败';
   }
 }
 </script>
