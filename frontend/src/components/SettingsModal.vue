@@ -28,13 +28,12 @@
               <div style="font-size: 12px; color: var(--text-secondary)">
                 密钥: <code>{{ pendingSecret }}</code>
               </div>
-              <form style="display: flex; gap: 8px; width: 100%" @submit.prevent="confirmEnable2FA">
+              <form novalidate style="display: flex; gap: 8px; width: 100%" @submit.prevent="confirmEnable2FA">
                 <input
                   v-model="enableCode"
                   class="input-field"
                   placeholder="输入认证器 6 位验证码"
                   maxlength="6"
-                  required
                 />
                 <button class="btn btn-primary btn-sm" type="submit">验证并启用</button>
               </form>
@@ -42,7 +41,7 @@
           </template>
 
           <template v-else>
-            <form style="display: flex; flex-direction: column; gap: 8px" @submit.prevent="confirmDisable2FA">
+            <form novalidate style="display: flex; flex-direction: column; gap: 8px" @submit.prevent="confirmDisable2FA">
               <div style="font-size: 12px; color: var(--text-secondary)">关闭 2FA 需校验当前密码与动态验证码：</div>
               <div class="form-grid">
                 <input
@@ -50,14 +49,12 @@
                   type="password"
                   class="input-field"
                   placeholder="当前密码"
-                  required
                 />
                 <input
                   v-model="disableCode"
                   class="input-field"
                   placeholder="6 位验证码"
                   maxlength="6"
-                  required
                 />
               </div>
               <div>
@@ -100,17 +97,18 @@
 
         <!-- Change Password Section -->
         <form
+          novalidate
           style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px"
           @submit.prevent="submitPasswordChange"
         >
           <strong>修改登录密码</strong>
           <div class="form-group">
             <label>当前密码</label>
-            <input v-model="currentPassword" type="password" class="input-field" required />
+            <input v-model="currentPassword" type="password" class="input-field" />
           </div>
           <div class="form-group">
             <label>新密码 (至少 8 位)</label>
-            <input v-model="newPassword" type="password" class="input-field" minlength="8" required />
+            <input v-model="newPassword" type="password" class="input-field" />
           </div>
           <div>
             <button class="btn btn-sm" type="submit">更新密码</button>
@@ -167,6 +165,10 @@ async function start2FASetup() {
 }
 
 async function confirmEnable2FA() {
+  if (!enableCode.value.trim()) {
+    errorMsg.value = '请输入 6 位动态验证码';
+    return;
+  }
   errorMsg.value = '';
   infoMsg.value = '';
   try {
@@ -182,6 +184,10 @@ async function confirmEnable2FA() {
 }
 
 async function confirmDisable2FA() {
+  if (!disablePassword.value || !disableCode.value.trim()) {
+    errorMsg.value = '请填写当前密码与 6 位验证码';
+    return;
+  }
   errorMsg.value = '';
   infoMsg.value = '';
   try {
@@ -196,6 +202,14 @@ async function confirmDisable2FA() {
 }
 
 async function submitPasswordChange() {
+  if (!currentPassword.value) {
+    errorMsg.value = '请输入当前密码';
+    return;
+  }
+  if (newPassword.value.length < 8) {
+    errorMsg.value = '新密码至少需要 8 位';
+    return;
+  }
   errorMsg.value = '';
   infoMsg.value = '';
   try {

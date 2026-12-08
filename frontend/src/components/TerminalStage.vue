@@ -27,7 +27,7 @@
         <span>实时同步按键</span>
       </label>
 
-      <form class="multiexec-input-row" @submit.prevent="sendBroadcastCommand">
+      <form class="multiexec-input-row" novalidate @submit.prevent="sendBroadcastCommand">
         <input
           v-model="broadcastCmd"
           class="input-field"

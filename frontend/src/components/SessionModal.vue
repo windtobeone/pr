@@ -6,13 +6,13 @@
         <button class="icon-btn" @click="$emit('close')">✕</button>
       </div>
 
-      <form class="modal-body" @submit.prevent="submit">
+      <form class="modal-body" novalidate @submit.prevent="submit">
         <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
 
         <div class="form-grid">
           <div class="form-group">
             <label>显示名称</label>
-            <input v-model="form.name" class="input-field" placeholder="Core-SW-01" required />
+            <input v-model="form.name" class="input-field" placeholder="Core-SW-01" />
           </div>
 
           <div class="form-group">
@@ -41,12 +41,12 @@
 
           <div class="form-group">
             <label>主机地址 (IP / 域名)</label>
-            <input v-model="form.host" class="input-field" placeholder="192.168.10.1" required />
+            <input v-model="form.host" class="input-field" placeholder="192.168.10.1" />
           </div>
 
           <div class="form-group">
             <label>端口</label>
-            <input v-model.number="form.port" type="number" min="1" max="65535" class="input-field" required />
+            <input v-model.number="form.port" type="number" class="input-field" />
           </div>
 
           <div class="form-group">
@@ -173,6 +173,18 @@ function onProtocolChange() {
 }
 
 async function submit() {
+  if (!form.name.trim()) {
+    errorMsg.value = '请填写显示名称';
+    return;
+  }
+  if (!form.host.trim()) {
+    errorMsg.value = '请填写主机地址 (IP / 域名)';
+    return;
+  }
+  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
+    errorMsg.value = '端口必须为 1 ~ 65535 之间的整数';
+    return;
+  }
   saving.value = true;
   errorMsg.value = '';
   try {

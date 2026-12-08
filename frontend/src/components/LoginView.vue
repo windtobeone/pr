@@ -19,10 +19,15 @@
 
       <div v-if="errorMsg" class="alert-error" style="margin-bottom: 12px">{{ errorMsg }}</div>
 
-      <form v-if="!initialized" @submit.prevent="handleSetup" style="display: flex; flex-direction: column; gap: 12px">
+      <form
+        v-if="!initialized"
+        novalidate
+        @submit.prevent="handleSetup"
+        style="display: flex; flex-direction: column; gap: 12px"
+      >
         <div class="form-group">
           <label>管理员用户名</label>
-          <input v-model="username" class="input-field" placeholder="admin" required autocomplete="username" />
+          <input v-model="username" class="input-field" placeholder="admin" autocomplete="username" />
         </div>
         <div class="form-group">
           <label>管理员密码 (至少 8 位)</label>
@@ -31,8 +36,6 @@
             type="password"
             class="input-field"
             placeholder="••••••••"
-            required
-            minlength="8"
             autocomplete="new-password"
           />
         </div>
@@ -43,12 +46,13 @@
 
       <form
         v-else-if="!challengeToken"
+        novalidate
         @submit.prevent="handleLogin"
         style="display: flex; flex-direction: column; gap: 12px"
       >
         <div class="form-group">
           <label>用户名</label>
-          <input v-model="username" class="input-field" placeholder="admin" required autocomplete="username" />
+          <input v-model="username" class="input-field" placeholder="admin" autocomplete="username" />
         </div>
         <div class="form-group">
           <label>密码</label>
@@ -57,7 +61,6 @@
             type="password"
             class="input-field"
             placeholder="••••••••"
-            required
             autocomplete="current-password"
           />
         </div>
@@ -66,7 +69,12 @@
         </button>
       </form>
 
-      <form v-else @submit.prevent="handleTOTP" style="display: flex; flex-direction: column; gap: 12px">
+      <form
+        v-else
+        novalidate
+        @submit.prevent="handleTOTP"
+        style="display: flex; flex-direction: column; gap: 12px"
+      >
         <div class="alert-info">请输入认证器 App 中的 6 位动态验证码</div>
         <div class="form-group">
           <label>TOTP 验证码</label>
@@ -77,7 +85,6 @@
             maxlength="6"
             inputmode="numeric"
             autofocus
-            required
           />
         </div>
         <div style="display: flex; gap: 8px">
@@ -118,6 +125,14 @@ function resetChallenge() {
 }
 
 async function handleSetup() {
+  if (username.value.trim().length < 2) {
+    errorMsg.value = '管理员用户名至少需要 2 个字符';
+    return;
+  }
+  if (password.value.length < 8) {
+    errorMsg.value = '管理员密码至少需要 8 位';
+    return;
+  }
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -131,6 +146,10 @@ async function handleSetup() {
 }
 
 async function handleLogin() {
+  if (!username.value.trim() || !password.value) {
+    errorMsg.value = '请输入用户名和密码';
+    return;
+  }
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -150,6 +169,10 @@ async function handleLogin() {
 }
 
 async function handleTOTP() {
+  if (!totpCode.value.trim()) {
+    errorMsg.value = '请输入 6 位动态验证码';
+    return;
+  }
   loading.value = true;
   errorMsg.value = '';
   try {

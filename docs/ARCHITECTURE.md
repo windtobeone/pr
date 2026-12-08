@@ -101,6 +101,7 @@
 │       │   ├── SessionModal.vue
 │       │   ├── QuickConnectModal.vue
 │       │   ├── AuditModal.vue
+│       │   ├── DialogModal.vue
 │       │   ├── HelpModal.vue
 │       │   └── SettingsModal.vue
 │       └── styles/main.css
@@ -327,6 +328,7 @@
    - `Settings`: 打开密码修改、2FA（二维码绑定）与终端交互偏好设置弹窗
    - `Help`: 打开快捷键速查与设备连接/HTTPS 使用指南弹窗（支持 `Alt+H` 或 `F1`）
    - `Logout`: 退出登录
+   - **UI 交互约束**: 全前端严禁调用浏览器原生 `window.alert`、`window.confirm`、`window.prompt`，且所有 `<form>` 统一使用 `novalidate` 配合应用内 `.alert-error` 提示框，所有确认与输入交互均通过应用内深色模态框组件（`DialogModal.vue`）完成。
 2. **SessionSidebar（左侧可折叠会话树）**:
    - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组/新建会话按钮
    - 树形展示分组折叠目录与设备列表（SSH 与 Telnet 区分图标及标签，标识 `[Legacy]` 或 `[GBK]` 标签）；设备节点悬停操作按钮改为浮动覆盖以免平时挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip

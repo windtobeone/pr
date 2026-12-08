@@ -84,6 +84,20 @@
     />
 
     <HelpModal v-if="showHelp" @close="showHelp = false" />
+
+    <DialogModal
+      v-if="dialogState"
+      :mode="dialogState.mode"
+      :title="dialogState.title"
+      :message="dialogState.message"
+      :input-label="dialogState.inputLabel"
+      :initial-value="dialogState.initialValue"
+      :placeholder="dialogState.placeholder"
+      :confirm-text="dialogState.confirmText"
+      :danger="dialogState.danger"
+      @confirm="onDialogConfirm"
+      @cancel="dialogState = null"
+    />
   </div>
 </template>
 
@@ -91,6 +105,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { api, ApiError } from './api/client';
 import AuditModal from './components/AuditModal.vue';
+import DialogModal from './components/DialogModal.vue';
 import HelpModal from './components/HelpModal.vue';
 import LoginView from './components/LoginView.vue';
 import QuickConnectModal from './components/QuickConnectModal.vue';
@@ -131,6 +146,19 @@ const showAudit = ref(false);
 const showSettings = ref(false);
 const showHelp = ref(false);
 const terminalStageRef = ref<InstanceType<typeof TerminalStage> | null>(null);
+
+interface DialogState {
+  mode: 'confirm' | 'prompt';
+  title: string;
+  message?: string;
+  inputLabel?: string;
+  initialValue?: string;
+  placeholder?: string;
+  confirmText?: string;
+  danger?: boolean;
+  onConfirm: (value: string) => Promise<void>;
+}
+const dialogState = ref<DialogState | null>(null);
 
 let tabCounter = 1;
 
@@ -192,45 +220,89 @@ async function onSessionSaved() {
   await loadInventory();
 }
 
-async function handleNewGroup() {
-  const name = window.prompt('输入新分组名称：');
-  if (!name || !name.trim()) return;
-  try {
-    await api.createGroup({ name: name.trim() });
-    await loadInventory();
-  } catch (err) {
-    bannerError.value = err instanceof ApiError ? err.message : '创建分组失败';
-  }
+function handleNewGroup() {
+  dialogState.value = {
+    mode: 'prompt',
+    title: '新建设备分组',
+    inputLabel: '分组名称',
+    initialValue: '',
+    placeholder: '例如：核心交换机 / 接入层',
+    confirmText: '创建',
+    onConfirm: async (name: string) => {
+      try {
+        await api.createGroup({ name });
+        await loadInventory();
+      } catch (err) {
+        bannerError.value = err instanceof ApiError ? err.message : '创建分组失败';
+      }
+    },
+  };
 }
 
-async function handleEditGroup(group: SessionGroup) {
-  const name = window.prompt('修改分组名称：', group.name);
-  if (!name || !name.trim()) return;
-  try {
-    await api.updateGroup(group.id, { name: name.trim(), parent_id: group.parent_id, sort_order: group.sort_order });
-    await loadInventory();
-  } catch (err) {
-    bannerError.value = err instanceof ApiError ? err.message : '修改分组失败';
-  }
+function handleEditGroup(group: SessionGroup) {
+  dialogState.value = {
+    mode: 'prompt',
+    title: '重命名分组',
+    inputLabel: '分组名称',
+    initialValue: group.name,
+    placeholder: '输入分组名称',
+    confirmText: '保存',
+    onConfirm: async (name: string) => {
+      try {
+        await api.updateGroup(group.id, {
+          name,
+          parent_id: group.parent_id,
+          sort_order: group.sort_order,
+        });
+        await loadInventory();
+      } catch (err) {
+        bannerError.value = err instanceof ApiError ? err.message : '修改分组失败';
+      }
+    },
+  };
 }
 
-async function handleDeleteGroup(group: SessionGroup) {
-  if (!window.confirm(`确定删除分组 "${group.name}"？（组内设备将移至未分组）`)) return;
-  try {
-    await api.deleteGroup(group.id);
-    await loadInventory();
-  } catch (err) {
-    bannerError.value = err instanceof ApiError ? err.message : '删除分组失败';
-  }
+function handleDeleteGroup(group: SessionGroup) {
+  dialogState.value = {
+    mode: 'confirm',
+    title: '确认删除分组',
+    message: `确定删除分组 "${group.name}"？（组内设备将保留并移至「未分组会话」）`,
+    confirmText: '确认删除',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api.deleteGroup(group.id);
+        await loadInventory();
+      } catch (err) {
+        bannerError.value = err instanceof ApiError ? err.message : '删除分组失败';
+      }
+    },
+  };
 }
 
-async function handleDeleteSession(sess: DeviceSession) {
-  if (!window.confirm(`确定删除设备会话 "${sess.name}"？`)) return;
-  try {
-    await api.deleteSession(sess.id);
-    await loadInventory();
-  } catch (err) {
-    bannerError.value = err instanceof ApiError ? err.message : '删除设备失败';
+function handleDeleteSession(sess: DeviceSession) {
+  dialogState.value = {
+    mode: 'confirm',
+    title: '确认删除设备会话',
+    message: `确定删除设备会话 "${sess.name}" (${sess.protocol.toUpperCase()} ${sess.host}:${sess.port})？`,
+    confirmText: '确认删除',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api.deleteSession(sess.id);
+        await loadInventory();
+      } catch (err) {
+        bannerError.value = err instanceof ApiError ? err.message : '删除设备失败';
+      }
+    },
+  };
+}
+
+async function onDialogConfirm(val: string) {
+  const current = dialogState.value;
+  dialogState.value = null;
+  if (current) {
+    await current.onConfirm(val);
   }
 }
 
