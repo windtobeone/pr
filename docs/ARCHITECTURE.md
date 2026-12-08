@@ -49,7 +49,8 @@
 ```text
 /root/pr
 ├── docs/
-│   └── ARCHITECTURE.md
+│   ├── ARCHITECTURE.md
+│   └── DEPLOY.md
 ├── backend/
 │   ├── cmd/server/main.go
 │   ├── internal/
