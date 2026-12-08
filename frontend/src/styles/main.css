@@ -190,6 +190,15 @@ button {
   font-size: 12px;
 }
 
+.user-pill-btn {
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.user-pill-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
 .badge-2fa {
   font-size: 10px;
   padding: 1px 6px;

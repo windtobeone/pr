@@ -43,8 +43,8 @@
         <span class="tool-label">Audit</span>
       </button>
 
-      <button class="tool-btn" title="账号密码、2FA 与终端快捷键设置" @click="$emit('open-settings')">
-        <span class="tool-icon">🛡️</span>
+      <button class="tool-btn" title="终端控制与交互设置" @click="$emit('open-settings')">
+        <span class="tool-icon">⚙️</span>
         <span class="tool-label">Settings</span>
       </button>
 
@@ -55,12 +55,19 @@
     </div>
 
     <div class="ribbon-right">
-      <div class="user-pill">
+      <button
+        class="user-pill user-pill-btn"
+        type="button"
+        title="点击管理账号密码与 2FA 双因素认证"
+        @click="$emit('open-account')"
+      >
+        <span>🛡️</span>
         <span>{{ user.username }}</span>
         <span class="badge-2fa" :class="user.totp_enabled ? 'on' : 'off'">
           {{ user.totp_enabled ? '2FA ON' : '2FA OFF' }}
         </span>
-      </div>
+        <span style="font-size: 10px; color: var(--text-muted)">▾</span>
+      </button>
       <button class="btn btn-sm" @click="$emit('logout')">退出</button>
     </div>
   </header>
@@ -82,6 +89,7 @@ defineEmits<{
   (e: 'toggle-multiexec'): void;
   (e: 'open-audit'): void;
   (e: 'open-settings'): void;
+  (e: 'open-account'): void;
   (e: 'open-help'): void;
   (e: 'logout'): void;
 }>();

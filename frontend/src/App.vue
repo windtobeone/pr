@@ -16,13 +16,14 @@
       @toggle-multiexec="multiExecEnabled = !multiExecEnabled"
       @open-audit="showAudit = true"
       @open-settings="showSettings = true"
+      @open-account="showAccount = true"
       @open-help="showHelp = true"
       @logout="handleLogout"
     />
 
     <div v-if="require2FA && !currentUser.totp_enabled" class="alert-info" style="border-radius: 0; text-align: center">
-      安全策略要求绑定 2FA 双因素认证，请点击右上角 <strong>Settings</strong> 立即完成绑定。
-      <button class="btn btn-sm" style="margin-left: 10px" @click="showSettings = true">立即设置</button>
+      安全策略要求绑定 2FA 双因素认证，请点击右上角 <strong>{{ currentUser.username }} | 2FA OFF</strong> 立即完成绑定。
+      <button class="btn btn-sm" style="margin-left: 10px" @click="showAccount = true">立即设置</button>
     </div>
 
     <div v-if="bannerError" class="alert-error" style="border-radius: 0; display: flex; justify-content: space-between">
@@ -94,8 +95,14 @@
 
     <SettingsModal
       v-if="showSettings"
-      :user="currentUser"
       @close="showSettings = false"
+      @open-help="showSettings = false; showHelp = true"
+    />
+
+    <AccountSecurityModal
+      v-if="showAccount"
+      :user="currentUser"
+      @close="showAccount = false"
       @user-updated="(u) => (currentUser = u)"
     />
 
@@ -120,6 +127,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { api, ApiError } from './api/client';
+import AccountSecurityModal from './components/AccountSecurityModal.vue';
 import AuditModal from './components/AuditModal.vue';
 import DialogModal from './components/DialogModal.vue';
 import HelpModal from './components/HelpModal.vue';
@@ -166,6 +174,7 @@ const showQuickConnect = ref(false);
 const showImportExport = ref(false);
 const showAudit = ref(false);
 const showSettings = ref(false);
+const showAccount = ref(false);
 const showHelp = ref(false);
 const terminalStageRef = ref<InstanceType<typeof TerminalStage> | null>(null);
 
