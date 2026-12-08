@@ -50,11 +50,11 @@
               仅 <code>host</code> 必填，其余字段均有默认值（<code>protocol</code> 默认 <code>ssh</code>、<code>port</code> 默认 <code>22/23</code>、<code>encoding</code> 默认 <code>utf-8</code>；布尔值支持 <code>1/0</code> 或 <code>true/false</code>）：
             </div>
             <div>
-              <div style="color: #93c5fd; font-weight: 600; margin-bottom: 3px">CSV 格式示例：</div>
+              <div style="color: var(--text-note); font-weight: 600; margin-bottom: 3px">CSV 格式示例：</div>
               <pre class="transcript-pre" style="max-height: 110px">{{ csvExampleDisplay }}</pre>
             </div>
             <div>
-              <div style="color: #93c5fd; font-weight: 600; margin-bottom: 3px">JSON 格式示例：</div>
+              <div style="color: var(--text-note); font-weight: 600; margin-bottom: 3px">JSON 格式示例：</div>
               <pre class="transcript-pre" style="max-height: 140px">{{ jsonExampleDisplay }}</pre>
             </div>
           </div>
@@ -69,7 +69,7 @@
           <div style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary)">
             <span>
               当前解析预览：<strong>{{ parsedItems.length }}</strong> 台设备
-              <span v-if="parseFormatError" style="color: #fca5a5; margin-left: 8px">（{{ parseFormatError }}）</span>
+              <span v-if="parseFormatError" style="color: var(--danger-text); margin-left: 8px">（{{ parseFormatError }}）</span>
             </span>
             <div style="display: flex; gap: 6px">
               <button v-if="rawText.trim()" class="btn btn-sm" type="button" @click="rawText = ''">清空</button>

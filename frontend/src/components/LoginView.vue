@@ -1,20 +1,31 @@
 <template>
   <div class="auth-screen">
     <div class="auth-card">
-      <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px">
-        <span class="brand-logo">NO</span>
-        <div>
-          <h1>NetOps Bastion</h1>
-          <p class="auth-subtitle" style="margin: 0">
-            {{
-              !initialized
-                ? '首次运行初始化：创建管理员账号'
-                : challengeToken
-                  ? '双因素认证 (2FA TOTP)'
-                  : 'WebSSH / WebTelnet 网络设备运维平台'
-            }}
-          </p>
+      <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px">
+        <div style="display: flex; align-items: center; gap: 10px">
+          <span class="brand-logo">NO</span>
+          <div>
+            <h1>NetOps Bastion</h1>
+            <p class="auth-subtitle" style="margin: 0">
+              {{
+                !initialized
+                  ? '首次运行初始化：创建管理员账号'
+                  : challengeToken
+                    ? '双因素认证 (2FA TOTP)'
+                    : 'WebSSH / WebTelnet 网络设备运维平台'
+              }}
+            </p>
+          </div>
         </div>
+        <button
+          class="btn btn-sm"
+          type="button"
+          style="flex-shrink: 0"
+          :title="terminalPrefs.theme === 'warm' ? '切换为深邃暗夜主题' : '切换为明暖护眼主题'"
+          @click="toggleAppTheme"
+        >
+          {{ terminalPrefs.theme === 'warm' ? '☀️ 护眼' : '🌙 暗夜' }}
+        </button>
       </div>
 
       <div v-if="errorMsg || bootstrapError" class="alert-error" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px">
@@ -112,6 +123,7 @@
 import { ref } from 'vue';
 import { api, ApiError } from '../api/client';
 import type { AuthUser } from '../types';
+import { terminalPrefs, toggleAppTheme } from '../utils/terminalPrefs';
 
 const props = defineProps<{
   initialized: boolean;

@@ -48,6 +48,15 @@
         <span class="tool-label">Settings</span>
       </button>
 
+      <button
+        class="tool-btn"
+        :title="terminalPrefs.theme === 'warm' ? '当前：明暖护眼，点击切换为深邃暗夜' : '当前：深邃暗夜，点击切换为明暖护眼'"
+        @click="toggleAppTheme"
+      >
+        <span class="tool-icon">{{ terminalPrefs.theme === 'warm' ? '☀️' : '🌙' }}</span>
+        <span class="tool-label">{{ terminalPrefs.theme === 'warm' ? '明暖护眼' : '深邃暗夜' }}</span>
+      </button>
+
       <button class="tool-btn" title="查看快捷键说明与使用帮助 (F1 / Alt+H)" @click="$emit('open-help')">
         <span class="tool-icon">❓</span>
         <span class="tool-label">Help</span>
@@ -75,6 +84,7 @@
 
 <script setup lang="ts">
 import type { AuthUser, SplitMode } from '../types';
+import { terminalPrefs, toggleAppTheme } from '../utils/terminalPrefs';
 
 defineProps<{
   user: AuthUser;

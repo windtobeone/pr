@@ -9,7 +9,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { buildTerminalWSUrl } from '../api/client';
@@ -18,6 +18,7 @@ import {
   copyTextToClipboard,
   readTextFromClipboard,
   terminalPrefs,
+  type AppTheme,
 } from '../utils/terminalPrefs';
 
 const props = defineProps<{
@@ -37,14 +38,62 @@ const emit = defineEmits<{
 const containerRef = ref<HTMLElement | null>(null);
 const encoder = new TextEncoder();
 
-const searchDecorations = {
-  matchBackground: '#334155',
-  matchBorder: '#64748b',
-  matchOverviewRuler: '#64748b',
-  activeMatchBackground: '#d97706',
-  activeMatchBorder: '#fbbf24',
-  activeMatchColorOverviewRuler: '#f59e0b',
+const DARK_XTERM_THEME: ITheme = {
+  background: '#0b0e14',
+  foreground: '#e5e7eb',
+  cursor: '#38bdf8',
+  cursorAccent: '#0b0e14',
+  selectionBackground: 'rgba(59, 130, 246, 0.35)',
 };
+
+const WARM_XTERM_THEME: ITheme = {
+  background: '#faf6eb',
+  foreground: '#3b3126',
+  cursor: '#b45309',
+  cursorAccent: '#faf6eb',
+  selectionBackground: 'rgba(180, 83, 9, 0.22)',
+  black: '#4a3f33',
+  red: '#b91c1c',
+  green: '#15803d',
+  yellow: '#a16207',
+  blue: '#1d4ed8',
+  magenta: '#9333ea',
+  cyan: '#0e7490',
+  white: '#786b59',
+  brightBlack: '#6e604f',
+  brightRed: '#dc2626',
+  brightGreen: '#16a34a',
+  brightYellow: '#b45309',
+  brightBlue: '#2563eb',
+  brightMagenta: '#a855f7',
+  brightCyan: '#0891b2',
+  brightWhite: '#261e16',
+};
+
+function getXtermTheme(theme: AppTheme): ITheme {
+  return theme === 'warm' ? WARM_XTERM_THEME : DARK_XTERM_THEME;
+}
+
+function getSearchDecorations(theme: AppTheme) {
+  if (theme === 'warm') {
+    return {
+      matchBackground: '#fde68a',
+      matchBorder: '#d97706',
+      matchOverviewRuler: '#d97706',
+      activeMatchBackground: '#c2410c',
+      activeMatchBorder: '#9a3412',
+      activeMatchColorOverviewRuler: '#c2410c',
+    };
+  }
+  return {
+    matchBackground: '#334155',
+    matchBorder: '#64748b',
+    matchOverviewRuler: '#64748b',
+    activeMatchBackground: '#d97706',
+    activeMatchBorder: '#fbbf24',
+    activeMatchColorOverviewRuler: '#f59e0b',
+  };
+}
 
 let term: Terminal | null = null;
 let fitAddon: FitAddon | null = null;
@@ -100,7 +149,7 @@ function findNext(query: string, incremental = false): boolean {
   return searchAddon.findNext(query, {
     caseSensitive: false,
     incremental,
-    decorations: searchDecorations,
+    decorations: getSearchDecorations(terminalPrefs.theme),
   });
 }
 
@@ -112,7 +161,7 @@ function findPrevious(query: string): boolean {
   }
   return searchAddon.findPrevious(query, {
     caseSensitive: false,
-    decorations: searchDecorations,
+    decorations: getSearchDecorations(terminalPrefs.theme),
   });
 }
 
@@ -254,6 +303,14 @@ watch(
   },
 );
 
+watch(
+  () => terminalPrefs.theme,
+  (theme) => {
+    if (!term) return;
+    term.options.theme = getXtermTheme(theme);
+  },
+);
+
 onMounted(() => {
   term = new Terminal({
     allowProposedApi: true,
@@ -261,12 +318,7 @@ onMounted(() => {
     fontSize: terminalPrefs.fontSize,
     fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
     scrollback: 5000,
-    theme: {
-      background: '#0b0e14',
-      foreground: '#e5e7eb',
-      cursor: '#38bdf8',
-      selectionBackground: 'rgba(59, 130, 246, 0.35)',
-    },
+    theme: getXtermTheme(terminalPrefs.theme),
   });
   fitAddon = new FitAddon();
   searchAddon = new SearchAddon();

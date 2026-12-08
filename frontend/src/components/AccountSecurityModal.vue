@@ -86,10 +86,10 @@
           </div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <button class="btn btn-sm" type="submit">更新密码</button>
-            <span v-if="pwInfoMsg" style="font-size: 12.5px; color: #4ade80; font-weight: 500">
+            <span v-if="pwInfoMsg" style="font-size: 12.5px; color: var(--success-text); font-weight: 500">
               ✓ {{ pwInfoMsg }}
             </span>
-            <span v-if="pwErrorMsg" style="font-size: 12.5px; color: #fca5a5; font-weight: 500">
+            <span v-if="pwErrorMsg" style="font-size: 12.5px; color: var(--danger-text); font-weight: 500">
               ✕ {{ pwErrorMsg }}
             </span>
           </div>

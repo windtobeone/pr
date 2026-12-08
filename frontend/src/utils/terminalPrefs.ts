@@ -1,8 +1,10 @@
 import { reactive, watch } from 'vue';
 
 export type RightClickMode = 'paste' | 'menu';
+export type AppTheme = 'dark' | 'warm';
 
 export interface TerminalPreferences {
+  theme: AppTheme;
   fontSize: number;
   copyOnSelect: boolean;
   ctrlVPaste: boolean;
@@ -20,6 +22,7 @@ export const MAX_SIDEBAR_WIDTH = 520;
 
 function loadPrefs(): TerminalPreferences {
   const defaults: TerminalPreferences = {
+    theme: 'dark',
     fontSize: DEFAULT_FONT_SIZE,
     copyOnSelect: true,
     ctrlVPaste: true,
@@ -39,7 +42,10 @@ function loadPrefs(): TerminalPreferences {
       rcMode = parsed.rightClickPaste ? 'paste' : 'menu';
     }
 
+    const theme: AppTheme = parsed.theme === 'warm' || parsed.theme === 'dark' ? parsed.theme : defaults.theme;
+
     return {
+      theme,
       fontSize:
         typeof parsed.fontSize === 'number' && parsed.fontSize >= MIN_FONT_SIZE && parsed.fontSize <= MAX_FONT_SIZE
           ? parsed.fontSize
@@ -62,6 +68,22 @@ function loadPrefs(): TerminalPreferences {
 
 export const terminalPrefs = reactive<TerminalPreferences>(loadPrefs());
 
+function applyDomTheme(theme: AppTheme) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-theme', theme);
+  }
+}
+
+applyDomTheme(terminalPrefs.theme);
+
+watch(
+  () => terminalPrefs.theme,
+  (theme) => {
+    applyDomTheme(theme);
+  },
+  { immediate: true },
+);
+
 watch(
   terminalPrefs,
   (val) => {
@@ -73,6 +95,15 @@ watch(
   },
   { deep: true },
 );
+
+export function setAppTheme(theme: AppTheme): void {
+  terminalPrefs.theme = theme;
+}
+
+export function toggleAppTheme(): AppTheme {
+  terminalPrefs.theme = terminalPrefs.theme === 'warm' ? 'dark' : 'warm';
+  return terminalPrefs.theme;
+}
 
 export function adjustFontSize(delta: number): number {
   const next = Math.round((terminalPrefs.fontSize + delta) * 2) / 2;

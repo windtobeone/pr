@@ -67,7 +67,7 @@
           <div v-if="form.auth_type !== 'private_key'" class="form-group full">
             <label>
               密码
-              <span v-if="editingSession?.has_password" style="color: #60a5fa">
+              <span v-if="editingSession?.has_password" style="color: var(--pane-focused-label)">
                 (已保存密码，留空则保持不变)
               </span>
             </label>
@@ -82,7 +82,7 @@
             <div class="form-group full">
               <label>
                 SSH 私钥 (PEM)
-                <span v-if="editingSession?.has_private_key" style="color: #60a5fa">(已保存私钥，留空不变)</span>
+                <span v-if="editingSession?.has_private_key" style="color: var(--pane-focused-label)">(已保存私钥，留空不变)</span>
               </label>
               <textarea
                 v-model="form.private_key"
