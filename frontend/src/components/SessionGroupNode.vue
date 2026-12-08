@@ -14,9 +14,11 @@
       @dragleave="onDragLeaveGroup"
       @drop.stop="onDropGroup"
     >
-      <div class="tree-group-left">
-        <span>{{ isExpanded(node.group.id) ? '▾' : '▸' }}</span>
-        <span>📁</span>
+      <div class="tree-group-left" :class="(depth ?? 0) === 0 ? 'is-root' : ''">
+        <span class="tree-chevron" :class="{ empty: !hasChildren }">
+          {{ hasChildren ? (isExpanded(node.group.id) ? '▾' : '▸') : '•' }}
+        </span>
+        <span>{{ hasChildren && isExpanded(node.group.id) ? '📂' : '📁' }}</span>
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ node.group.name }}</span>
         <span class="mini-tag">{{ node.totalCount }}</span>
       </div>
@@ -28,11 +30,12 @@
       </div>
     </div>
 
-    <div v-if="isExpanded(node.group.id)" class="tree-children">
+    <div v-if="hasChildren && isExpanded(node.group.id)" class="tree-children">
       <SessionGroupNode
         v-for="child in node.children"
         :key="child.group.id"
         :node="child"
+        :depth="(depth ?? 0) + 1"
         :is-expanded="isExpanded"
         :session-tooltip="sessionTooltip"
         :drag-state="dragState"
@@ -90,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { DeviceSession, SessionGroup } from '../types';
 
 export interface GroupTreeNode {
@@ -106,12 +110,15 @@ export interface SidebarDragState {
 
 const props = defineProps<{
   node: GroupTreeNode;
+  depth?: number;
   isExpanded: (groupId: number) => boolean;
   sessionTooltip: (sess: DeviceSession) => string;
   dragState: SidebarDragState | null;
   dragOverGroupId: number | null;
   canDropOnGroup: (targetGroupId: number) => boolean;
 }>();
+
+const hasChildren = computed(() => props.node.children.length > 0 || props.node.sessions.length > 0);
 
 const emit = defineEmits<{
   (e: 'toggle-group', groupId: number): void;

@@ -70,14 +70,16 @@
             @dragleave="dragOverUngrouped = false"
             @drop.prevent="onDropUngrouped"
           >
-            <div class="tree-group-left">
-              <span>{{ ungroupedExpanded ? '▾' : '▸' }}</span>
+            <div class="tree-group-left is-root">
+              <span class="tree-chevron" :class="{ empty: ungroupedSessions.length === 0 }">
+                {{ ungroupedSessions.length > 0 ? (ungroupedExpanded ? '▾' : '▸') : '•' }}
+              </span>
               <span>🗂️</span>
               <span>未分组会话</span>
               <span class="mini-tag">{{ ungroupedSessions.length }}</span>
             </div>
           </div>
-          <div v-if="ungroupedExpanded" class="tree-children">
+          <div v-if="ungroupedSessions.length > 0 && ungroupedExpanded" class="tree-children">
             <div
               v-for="sess in ungroupedSessions"
               :key="sess.id"
