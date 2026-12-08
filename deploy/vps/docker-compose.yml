@@ -1,0 +1,38 @@
+services:
+  frps:
+    image: fatedier/frps:v0.61.1
+    container_name: netops-frps
+    restart: unless-stopped
+    ports:
+      # 仅对外暴露加密隧道端口 7000；18080 仅在内部 Docker 网络对 Caddy 可见
+      - "7000:7000"
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    command: ["-c", "/etc/frp/frps.toml"]
+    networks:
+      - vps_internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: netops-caddy
+    restart: unless-stopped
+    depends_on:
+      - frps
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - vps_internal
+
+networks:
+  vps_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+

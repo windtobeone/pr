@@ -1,0 +1,352 @@
+<template>
+  <div v-if="loadingAuth" class="auth-screen">
+    <div style="color: var(--text-secondary)">正在连接 NetOps Bastion...</div>
+  </div>
+
+  <LoginView v-else-if="!currentUser" :initialized="initialized" @authenticated="onAuthenticated" />
+
+  <div v-else class="app-shell">
+    <TopToolbar
+      :user="currentUser"
+      :split-mode="splitMode"
+      :multi-exec-enabled="multiExecEnabled"
+      @new-session="openNewSessionModal"
+      @quick-connect="showQuickConnect = true"
+      @change-split="changeSplitMode"
+      @toggle-multiexec="multiExecEnabled = !multiExecEnabled"
+      @open-audit="showAudit = true"
+      @open-settings="showSettings = true"
+      @logout="handleLogout"
+    />
+
+    <div v-if="require2FA && !currentUser.totp_enabled" class="alert-info" style="border-radius: 0; text-align: center">
+      安全策略要求绑定 2FA 双因素认证，请点击右上角 <strong>Settings</strong> 立即完成绑定。
+      <button class="btn btn-sm" style="margin-left: 10px" @click="showSettings = true">立即设置</button>
+    </div>
+
+    <div v-if="bannerError" class="alert-error" style="border-radius: 0; display: flex; justify-content: space-between">
+      <span>{{ bannerError }}</span>
+      <button class="icon-btn" @click="bannerError = ''">✕</button>
+    </div>
+
+    <main class="workspace">
+      <SessionSidebar
+        :groups="groups"
+        :sessions="sessions"
+        @new-group="handleNewGroup"
+        @edit-group="handleEditGroup"
+        @delete-group="handleDeleteGroup"
+        @new-session="openNewSessionModal"
+        @edit-session="openEditSessionModal"
+        @delete-session="handleDeleteSession"
+        @connect-session="connectSavedSession"
+      />
+
+      <TerminalStage
+        :tabs="openTabs"
+        :split-mode="splitMode"
+        :focused-pane="focusedPane"
+        :active-tab-by-pane="activeTabByPane"
+        :multi-exec-enabled="multiExecEnabled"
+        @focus-pane="(p) => (focusedPane = p)"
+        @select-tab="(p, id) => (activeTabByPane[p] = id)"
+        @close-tab="closeTab"
+        @move-tab-pane="moveTabPane"
+        @tab-state-change="updateTabState"
+        @toggle-tab-multiexec="toggleTabMultiExec"
+        @select-all-multiexec="selectAllMultiExec"
+      />
+    </main>
+
+    <SessionModal
+      v-if="showSessionModal"
+      :groups="groups"
+      :editing-session="editingSession"
+      @close="showSessionModal = false"
+      @saved="onSessionSaved"
+    />
+
+    <QuickConnectModal
+      v-if="showQuickConnect"
+      @close="showQuickConnect = false"
+      @connected="onQuickConnected"
+    />
+
+    <AuditModal v-if="showAudit" @close="showAudit = false" />
+
+    <SettingsModal
+      v-if="showSettings"
+      :user="currentUser"
+      @close="showSettings = false"
+      @user-updated="(u) => (currentUser = u)"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue';
+import { api, ApiError } from './api/client';
+import AuditModal from './components/AuditModal.vue';
+import LoginView from './components/LoginView.vue';
+import QuickConnectModal from './components/QuickConnectModal.vue';
+import SessionModal from './components/SessionModal.vue';
+import SessionSidebar from './components/SessionSidebar.vue';
+import SettingsModal from './components/SettingsModal.vue';
+import TerminalStage from './components/TerminalStage.vue';
+import TopToolbar from './components/TopToolbar.vue';
+import type {
+  AuthUser,
+  DeviceSession,
+  OpenTerminalTab,
+  QuickConnectPayload,
+  SessionGroup,
+  SplitMode,
+} from './types';
+
+const loadingAuth = ref(true);
+const initialized = ref(true);
+const require2FA = ref(false);
+const currentUser = ref<AuthUser | null>(null);
+const bannerError = ref('');
+
+const groups = ref<SessionGroup[]>([]);
+const sessions = ref<DeviceSession[]>([]);
+
+const splitMode = ref<SplitMode>('1x1');
+const focusedPane = ref(0);
+const multiExecEnabled = ref(false);
+const openTabs = ref<OpenTerminalTab[]>([]);
+const activeTabByPane = reactive<Record<number, string>>({});
+
+const showSessionModal = ref(false);
+const editingSession = ref<DeviceSession | null>(null);
+const showQuickConnect = ref(false);
+const showAudit = ref(false);
+const showSettings = ref(false);
+
+let tabCounter = 1;
+
+async function bootstrap() {
+  loadingAuth.value = true;
+  try {
+    const status = await api.authStatus();
+    initialized.value = status.initialized;
+    require2FA.value = status.require_2fa;
+    currentUser.value = status.authenticated && status.user ? status.user : null;
+    if (currentUser.value) {
+      await loadInventory();
+    }
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '无法加载认证状态';
+  } finally {
+    loadingAuth.value = false;
+  }
+}
+
+async function loadInventory() {
+  try {
+    const [gRes, sRes] = await Promise.all([api.listGroups(), api.listSessions()]);
+    groups.value = gRes.groups;
+    sessions.value = sRes.sessions;
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '加载设备列表失败';
+  }
+}
+
+async function onAuthenticated(user: AuthUser) {
+  initialized.value = true;
+  currentUser.value = user;
+  await loadInventory();
+}
+
+async function handleLogout() {
+  try {
+    await api.logout();
+  } catch {
+    // ignore
+  }
+  openTabs.value = [];
+  currentUser.value = null;
+}
+
+function openNewSessionModal() {
+  editingSession.value = null;
+  showSessionModal.value = true;
+}
+
+function openEditSessionModal(sess: DeviceSession) {
+  editingSession.value = sess;
+  showSessionModal.value = true;
+}
+
+async function onSessionSaved() {
+  showSessionModal.value = false;
+  await loadInventory();
+}
+
+async function handleNewGroup() {
+  const name = window.prompt('输入新分组名称：');
+  if (!name || !name.trim()) return;
+  try {
+    await api.createGroup({ name: name.trim() });
+    await loadInventory();
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '创建分组失败';
+  }
+}
+
+async function handleEditGroup(group: SessionGroup) {
+  const name = window.prompt('修改分组名称：', group.name);
+  if (!name || !name.trim()) return;
+  try {
+    await api.updateGroup(group.id, { name: name.trim(), parent_id: group.parent_id, sort_order: group.sort_order });
+    await loadInventory();
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '修改分组失败';
+  }
+}
+
+async function handleDeleteGroup(group: SessionGroup) {
+  if (!window.confirm(`确定删除分组 "${group.name}"？（组内设备将移至未分组）`)) return;
+  try {
+    await api.deleteGroup(group.id);
+    await loadInventory();
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '删除分组失败';
+  }
+}
+
+async function handleDeleteSession(sess: DeviceSession) {
+  if (!window.confirm(`确定删除设备会话 "${sess.name}"？`)) return;
+  try {
+    await api.deleteSession(sess.id);
+    await loadInventory();
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '删除设备失败';
+  }
+}
+
+function openTerminalTab(meta: {
+  title: string;
+  protocol: OpenTerminalTab['protocol'];
+  host: string;
+  port: number;
+  ticket: string;
+}) {
+  const maxPanes = splitMode.value === '2x2' ? 4 : splitMode.value === '1x1' ? 1 : 2;
+  const targetPane = focusedPane.value < maxPanes ? focusedPane.value : 0;
+  const tabId = `tab-${tabCounter++}`;
+
+  openTabs.value.push({
+    tabId,
+    title: meta.title,
+    protocol: meta.protocol,
+    host: meta.host,
+    port: meta.port,
+    ticket: meta.ticket,
+    paneIndex: targetPane,
+    state: 'connecting',
+    multiExecSelected: true,
+  });
+  activeTabByPane[targetPane] = tabId;
+}
+
+async function connectSavedSession(sess: DeviceSession) {
+  bannerError.value = '';
+  try {
+    const res = await api.createTicketFromSession(sess.id);
+    openTerminalTab({
+      title: sess.name,
+      protocol: sess.protocol,
+      host: sess.host,
+      port: sess.port,
+      ticket: res.ticket,
+    });
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '创建终端连接失败';
+  }
+}
+
+function onQuickConnected(payload: { ticket: string; spec: QuickConnectPayload }) {
+  showQuickConnect.value = false;
+  openTerminalTab({
+    title: `${payload.spec.host} (${payload.spec.protocol.toUpperCase()})`,
+    protocol: payload.spec.protocol,
+    host: payload.spec.host,
+    port: payload.spec.port,
+    ticket: payload.ticket,
+  });
+}
+
+function closeTab(tabId: string) {
+  const idx = openTabs.value.findIndex((t) => t.tabId === tabId);
+  if (idx === -1) return;
+  const removed = openTabs.value[idx];
+  openTabs.value.splice(idx, 1);
+
+  if (activeTabByPane[removed.paneIndex] === tabId) {
+    const fallback = openTabs.value.find((t) => t.paneIndex === removed.paneIndex);
+    if (fallback) {
+      activeTabByPane[removed.paneIndex] = fallback.tabId;
+    } else {
+      delete activeTabByPane[removed.paneIndex];
+    }
+  }
+}
+
+function moveTabPane(tabId: string, paneIndex: number) {
+  const tab = openTabs.value.find((t) => t.tabId === tabId);
+  if (!tab) return;
+  const prevPane = tab.paneIndex;
+  tab.paneIndex = paneIndex;
+  activeTabByPane[paneIndex] = tab.tabId;
+  focusedPane.value = paneIndex;
+  if (activeTabByPane[prevPane] === tabId) {
+    const nextInPrev = openTabs.value.find((t) => t.paneIndex === prevPane);
+    if (nextInPrev) {
+      activeTabByPane[prevPane] = nextInPrev.tabId;
+    } else {
+      delete activeTabByPane[prevPane];
+    }
+  }
+}
+
+function changeSplitMode(mode: SplitMode) {
+  splitMode.value = mode;
+  const maxPanes = mode === '2x2' ? 4 : mode === '1x1' ? 1 : 2;
+  if (focusedPane.value >= maxPanes) {
+    focusedPane.value = 0;
+  }
+  for (const tab of openTabs.value) {
+    if (tab.paneIndex >= maxPanes) {
+      tab.paneIndex = 0;
+      if (!activeTabByPane[0]) {
+        activeTabByPane[0] = tab.tabId;
+      }
+    }
+  }
+}
+
+function updateTabState(tabId: string, state: OpenTerminalTab['state']) {
+  const tab = openTabs.value.find((t) => t.tabId === tabId);
+  if (tab) {
+    tab.state = state;
+  }
+}
+
+function toggleTabMultiExec(tabId: string) {
+  const tab = openTabs.value.find((t) => t.tabId === tabId);
+  if (tab) {
+    tab.multiExecSelected = !tab.multiExecSelected;
+  }
+}
+
+function selectAllMultiExec(checked: boolean) {
+  for (const tab of openTabs.value) {
+    tab.multiExecSelected = checked;
+  }
+}
+
+onMounted(bootstrap);
+</script>
+

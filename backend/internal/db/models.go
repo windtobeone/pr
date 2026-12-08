@@ -1,0 +1,476 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
+
+var ErrNotFound = errors.New("record not found")
+
+// User represents an operator account.
+type User struct {
+	ID            int64     `json:"id"`
+	Username      string    `json:"username"`
+	PasswordHash  string    `json:"-"`
+	TOTPSecretEnc string    `json:"-"`
+	TOTPEnabled   bool      `json:"totp_enabled"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// SessionGroup represents a folder in the left session tree.
+type SessionGroup struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	ParentID  *int64    `json:"parent_id"`
+	SortOrder int       `json:"sort_order"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// DeviceSession represents a saved SSH or Telnet network device session.
+// Sensitive encrypted fields are never serialized to JSON.
+type DeviceSession struct {
+	ID              int64     `json:"id"`
+	GroupID         *int64    `json:"group_id"`
+	Name            string    `json:"name"`
+	Protocol        string    `json:"protocol"`
+	Host            string    `json:"host"`
+	Port            int       `json:"port"`
+	Username        string    `json:"username"`
+	AuthType        string    `json:"auth_type"`
+	PasswordEnc     string    `json:"-"`
+	PrivateKeyEnc   string    `json:"-"`
+	PassphraseEnc   string    `json:"-"`
+	HasPassword     bool      `json:"has_password"`
+	HasPrivateKey   bool      `json:"has_private_key"`
+	HasPassphrase   bool      `json:"has_passphrase"`
+	LegacySSH       bool      `json:"legacy_ssh"`
+	Encoding        string    `json:"encoding"`
+	TelnetAutoLogin bool      `json:"telnet_auto_login"`
+	Notes           string    `json:"notes"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// AuditLog represents an auditable security or terminal session event.
+type AuditLog struct {
+	ID             int64     `json:"id"`
+	UserID         *int64    `json:"user_id"`
+	Username       string    `json:"username"`
+	Action         string    `json:"action"`
+	Target         string    `json:"target"`
+	ClientIP       string    `json:"client_ip"`
+	Detail         string    `json:"detail"`
+	TranscriptPath string    `json:"transcript_path"`
+	DurationMs     int64     `json:"duration_ms"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// CountUsers returns the number of registered users.
+func (s *Store) CountUsers() (int, error) {
+	var count int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count)
+	return count, err
+}
+
+// CreateUser inserts a new user and returns the created record.
+func (s *Store) CreateUser(username, passwordHash string) (*User, error) {
+	now := time.Now().UTC()
+	res, err := s.DB.Exec(
+		`INSERT INTO users (username, password_hash, totp_secret_enc, totp_enabled, created_at, updated_at) VALUES (?, ?, '', 0, ?, ?)`,
+		username, passwordHash, now, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUserByID(id)
+}
+
+// GetUserByUsername fetches a user by username.
+func (s *Store) GetUserByUsername(username string) (*User, error) {
+	return s.scanUser(s.DB.QueryRow(
+		`SELECT id, username, password_hash, totp_secret_enc, totp_enabled, created_at, updated_at FROM users WHERE username = ?`,
+		username,
+	))
+}
+
+// GetUserByID fetches a user by ID.
+func (s *Store) GetUserByID(id int64) (*User, error) {
+	return s.scanUser(s.DB.QueryRow(
+		`SELECT id, username, password_hash, totp_secret_enc, totp_enabled, created_at, updated_at FROM users WHERE id = ?`,
+		id,
+	))
+}
+
+func (s *Store) scanUser(row *sql.Row) (*User, error) {
+	var u User
+	var totpEnabled int
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecretEnc, &totpEnabled, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.TOTPEnabled = totpEnabled != 0
+	return &u, nil
+}
+
+// UpdateUserPassword updates a user's password hash.
+func (s *Store) UpdateUserPassword(userID int64, passwordHash string) error {
+	_, err := s.DB.Exec(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, passwordHash, time.Now().UTC(), userID)
+	return err
+}
+
+// SetUserTOTPSecret stores an encrypted pending TOTP secret without enabling 2FA yet.
+func (s *Store) SetUserTOTPSecret(userID int64, secretEnc string) error {
+	_, err := s.DB.Exec(`UPDATE users SET totp_secret_enc = ?, updated_at = ? WHERE id = ?`, secretEnc, time.Now().UTC(), userID)
+	return err
+}
+
+// SetUserTOTPEnabled toggles 2FA status for a user.
+func (s *Store) SetUserTOTPEnabled(userID int64, enabled bool) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	if !enabled {
+		_, err := s.DB.Exec(`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', updated_at = ? WHERE id = ?`, time.Now().UTC(), userID)
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE users SET totp_enabled = ?, updated_at = ? WHERE id = ?`, v, time.Now().UTC(), userID)
+	return err
+}
+
+// ListGroups returns all session groups ordered by sort_order then name.
+func (s *Store) ListGroups() ([]SessionGroup, error) {
+	rows, err := s.DB.Query(`SELECT id, name, parent_id, sort_order, created_at FROM session_groups ORDER BY sort_order ASC, name ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	groups := make([]SessionGroup, 0)
+	for rows.Next() {
+		var g SessionGroup
+		var parentID sql.NullInt64
+		if err := rows.Scan(&g.ID, &g.Name, &parentID, &g.SortOrder, &g.CreatedAt); err != nil {
+			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.Int64
+			g.ParentID = &v
+		}
+		groups = append(groups, g)
+	}
+	return groups, rows.Err()
+}
+
+// GetGroup fetches a group by ID.
+func (s *Store) GetGroup(id int64) (*SessionGroup, error) {
+	var g SessionGroup
+	var parentID sql.NullInt64
+	err := s.DB.QueryRow(`SELECT id, name, parent_id, sort_order, created_at FROM session_groups WHERE id = ?`, id).
+		Scan(&g.ID, &g.Name, &parentID, &g.SortOrder, &g.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if parentID.Valid {
+		v := parentID.Int64
+		g.ParentID = &v
+	}
+	return &g, nil
+}
+
+// CreateGroup creates a new session group.
+func (s *Store) CreateGroup(name string, parentID *int64, sortOrder int) (*SessionGroup, error) {
+	now := time.Now().UTC()
+	res, err := s.DB.Exec(
+		`INSERT INTO session_groups (name, parent_id, sort_order, created_at) VALUES (?, ?, ?, ?)`,
+		name, nullableInt64(parentID), sortOrder, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return s.GetGroup(id)
+}
+
+// UpdateGroup updates a session group.
+func (s *Store) UpdateGroup(id int64, name string, parentID *int64, sortOrder int) (*SessionGroup, error) {
+	res, err := s.DB.Exec(
+		`UPDATE session_groups SET name = ?, parent_id = ?, sort_order = ? WHERE id = ?`,
+		name, nullableInt64(parentID), sortOrder, id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetGroup(id)
+}
+
+// DeleteGroup removes a session group; child sessions become ungrouped via ON DELETE SET NULL.
+func (s *Store) DeleteGroup(id int64) error {
+	res, err := s.DB.Exec(`DELETE FROM session_groups WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListSessions returns all saved device sessions.
+func (s *Store) ListSessions() ([]DeviceSession, error) {
+	rows, err := s.DB.Query(`
+SELECT id, group_id, name, protocol, host, port, username, auth_type,
+       password_enc, private_key_enc, passphrase_enc,
+       legacy_ssh, encoding, telnet_auto_login, notes, created_at, updated_at
+FROM device_sessions
+ORDER BY name ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	sessions := make([]DeviceSession, 0)
+	for rows.Next() {
+		sess, err := scanDeviceSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, *sess)
+	}
+	return sessions, rows.Err()
+}
+
+// GetSession fetches a single device session by ID.
+func (s *Store) GetSession(id int64) (*DeviceSession, error) {
+	row := s.DB.QueryRow(`
+SELECT id, group_id, name, protocol, host, port, username, auth_type,
+       password_enc, private_key_enc, passphrase_enc,
+       legacy_ssh, encoding, telnet_auto_login, notes, created_at, updated_at
+FROM device_sessions
+WHERE id = ?`, id)
+	sess, err := scanDeviceSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return sess, err
+}
+
+// CreateSession inserts a new device session.
+func (s *Store) CreateSession(in *DeviceSession) (*DeviceSession, error) {
+	now := time.Now().UTC()
+	res, err := s.DB.Exec(`
+INSERT INTO device_sessions (
+	group_id, name, protocol, host, port, username, auth_type,
+	password_enc, private_key_enc, passphrase_enc,
+	legacy_ssh, encoding, telnet_auto_login, notes, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nullableInt64(in.GroupID), in.Name, in.Protocol, in.Host, in.Port, in.Username, in.AuthType,
+		in.PasswordEnc, in.PrivateKeyEnc, in.PassphraseEnc,
+		boolToInt(in.LegacySSH), in.Encoding, boolToInt(in.TelnetAutoLogin), in.Notes, now, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return s.GetSession(id)
+}
+
+// UpdateSession updates an existing device session.
+func (s *Store) UpdateSession(in *DeviceSession) (*DeviceSession, error) {
+	now := time.Now().UTC()
+	res, err := s.DB.Exec(`
+UPDATE device_sessions SET
+	group_id = ?, name = ?, protocol = ?, host = ?, port = ?, username = ?, auth_type = ?,
+	password_enc = ?, private_key_enc = ?, passphrase_enc = ?,
+	legacy_ssh = ?, encoding = ?, telnet_auto_login = ?, notes = ?, updated_at = ?
+WHERE id = ?`,
+		nullableInt64(in.GroupID), in.Name, in.Protocol, in.Host, in.Port, in.Username, in.AuthType,
+		in.PasswordEnc, in.PrivateKeyEnc, in.PassphraseEnc,
+		boolToInt(in.LegacySSH), in.Encoding, boolToInt(in.TelnetAutoLogin), in.Notes, now, in.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetSession(in.ID)
+}
+
+// DeleteSession removes a device session by ID.
+func (s *Store) DeleteSession(id int64) error {
+	res, err := s.DB.Exec(`DELETE FROM device_sessions WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// CreateAuditLog inserts an audit log row and returns its ID.
+func (s *Store) CreateAuditLog(entry *AuditLog) (int64, error) {
+	now := time.Now().UTC()
+	res, err := s.DB.Exec(`
+INSERT INTO audit_logs (user_id, username, action, target, client_ip, detail, transcript_path, duration_ms, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nullableInt64(entry.UserID), entry.Username, entry.Action, entry.Target,
+		entry.ClientIP, entry.Detail, entry.TranscriptPath, entry.DurationMs, now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// UpdateAuditTranscript updates transcript path and duration on an existing audit log row.
+func (s *Store) UpdateAuditTranscript(id int64, transcriptPath string, durationMs int64, detail string) error {
+	_, err := s.DB.Exec(
+		`UPDATE audit_logs SET transcript_path = ?, duration_ms = ?, detail = ? WHERE id = ?`,
+		transcriptPath, durationMs, detail, id,
+	)
+	return err
+}
+
+// ListAuditLogs returns paginated audit logs and total count.
+func (s *Store) ListAuditLogs(limit, offset int, action string) ([]AuditLog, int, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	var err error
+	if action != "" {
+		err = s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action = ?`, action).Scan(&total)
+	} else {
+		err = s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs`).Scan(&total)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var rows *sql.Rows
+	if action != "" {
+		rows, err = s.DB.Query(`
+SELECT id, user_id, username, action, target, client_ip, detail, transcript_path, duration_ms, created_at
+FROM audit_logs WHERE action = ?
+ORDER BY id DESC LIMIT ? OFFSET ?`, action, limit, offset)
+	} else {
+		rows, err = s.DB.Query(`
+SELECT id, user_id, username, action, target, client_ip, detail, transcript_path, duration_ms, created_at
+FROM audit_logs
+ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	logs := make([]AuditLog, 0)
+	for rows.Next() {
+		var a AuditLog
+		var uid sql.NullInt64
+		if err := rows.Scan(&a.ID, &uid, &a.Username, &a.Action, &a.Target, &a.ClientIP, &a.Detail, &a.TranscriptPath, &a.DurationMs, &a.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		if uid.Valid {
+			v := uid.Int64
+			a.UserID = &v
+		}
+		logs = append(logs, a)
+	}
+	return logs, total, rows.Err()
+}
+
+// GetAuditLog returns a single audit log entry by ID.
+func (s *Store) GetAuditLog(id int64) (*AuditLog, error) {
+	var a AuditLog
+	var uid sql.NullInt64
+	err := s.DB.QueryRow(`
+SELECT id, user_id, username, action, target, client_ip, detail, transcript_path, duration_ms, created_at
+FROM audit_logs WHERE id = ?`, id).
+		Scan(&a.ID, &uid, &a.Username, &a.Action, &a.Target, &a.ClientIP, &a.Detail, &a.TranscriptPath, &a.DurationMs, &a.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if uid.Valid {
+		v := uid.Int64
+		a.UserID = &v
+	}
+	return &a, nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanDeviceSession(row rowScanner) (*DeviceSession, error) {
+	var d DeviceSession
+	var gid sql.NullInt64
+	var legacySSH, autoLogin int
+	err := row.Scan(
+		&d.ID, &gid, &d.Name, &d.Protocol, &d.Host, &d.Port, &d.Username, &d.AuthType,
+		&d.PasswordEnc, &d.PrivateKeyEnc, &d.PassphraseEnc,
+		&legacySSH, &d.Encoding, &autoLogin, &d.Notes, &d.CreatedAt, &d.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if gid.Valid {
+		v := gid.Int64
+		d.GroupID = &v
+	}
+	d.HasPassword = d.PasswordEnc != ""
+	d.HasPrivateKey = d.PrivateKeyEnc != ""
+	d.HasPassphrase = d.PassphraseEnc != ""
+	d.LegacySSH = legacySSH != 0
+	d.TelnetAutoLogin = autoLogin != 0
+	return &d, nil
+}
+
+func nullableInt64(v *int64) sql.NullInt64 {
+	if v == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: *v, Valid: true}
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+

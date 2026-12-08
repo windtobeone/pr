@@ -1,0 +1,182 @@
+import type {
+  AuthStatus,
+  AuthUser,
+  AuditLog,
+  DeviceSession,
+  QuickConnectPayload,
+  SessionFormPayload,
+  SessionGroup,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (init.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const resp = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+
+  const text = await resp.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = {};
+    }
+  }
+
+  if (!resp.ok) {
+    throw new ApiError(
+      resp.status,
+      String(data.code || 'HTTP_ERROR'),
+      String(data.error || resp.statusText || 'Request failed'),
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+  authStatus(): Promise<AuthStatus> {
+    return request('/api/v1/auth/status');
+  },
+  authSetup(username: string, password: string): Promise<{ status: string; user: AuthUser }> {
+    return request('/api/v1/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  },
+  login(
+    username: string,
+    password: string,
+  ): Promise<{ status: 'authenticated' | 'totp_required'; user?: AuthUser; challenge_token?: string }> {
+    return request('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  },
+  loginTOTP(challenge_token: string, code: string): Promise<{ status: string; user: AuthUser }> {
+    return request('/api/v1/auth/login/totp', {
+      method: 'POST',
+      body: JSON.stringify({ challenge_token, code }),
+    });
+  },
+  logout(): Promise<{ status: string }> {
+    return request('/api/v1/auth/logout', { method: 'POST' });
+  },
+  changePassword(current_password: string, new_password: string): Promise<{ status: string }> {
+    return request('/api/v1/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    });
+  },
+  setup2FA(): Promise<{ secret: string; otpauth_url: string }> {
+    return request('/api/v1/auth/2fa/setup', { method: 'POST' });
+  },
+  enable2FA(code: string): Promise<{ status: string; totp_enabled: boolean }> {
+    return request('/api/v1/auth/2fa/enable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+  disable2FA(password: string, code: string): Promise<{ status: string; totp_enabled: boolean }> {
+    return request('/api/v1/auth/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify({ password, code }),
+    });
+  },
+
+  listGroups(): Promise<{ groups: SessionGroup[] }> {
+    return request('/api/v1/groups');
+  },
+  createGroup(payload: { name: string; parent_id?: number | null; sort_order?: number }): Promise<SessionGroup> {
+    return request('/api/v1/groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateGroup(
+    id: number,
+    payload: { name: string; parent_id?: number | null; sort_order?: number },
+  ): Promise<SessionGroup> {
+    return request(`/api/v1/groups/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteGroup(id: number): Promise<{ status: string }> {
+    return request(`/api/v1/groups/${id}`, { method: 'DELETE' });
+  },
+
+  listSessions(): Promise<{ sessions: DeviceSession[] }> {
+    return request('/api/v1/sessions');
+  },
+  createSession(payload: SessionFormPayload): Promise<DeviceSession> {
+    return request('/api/v1/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSession(id: number, payload: SessionFormPayload): Promise<DeviceSession> {
+    return request(`/api/v1/sessions/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteSession(id: number): Promise<{ status: string }> {
+    return request(`/api/v1/sessions/${id}`, { method: 'DELETE' });
+  },
+
+  createTicketFromSession(session_id: number): Promise<{ ticket: string; expires_in: number }> {
+    return request('/api/v1/terminal/tickets', {
+      method: 'POST',
+      body: JSON.stringify({ session_id }),
+    });
+  },
+  createTicketQuick(quick: QuickConnectPayload): Promise<{ ticket: string; expires_in: number }> {
+    return request('/api/v1/terminal/tickets', {
+      method: 'POST',
+      body: JSON.stringify({ quick }),
+    });
+  },
+
+  listAuditLogs(limit = 100, offset = 0, action = ''): Promise<{ logs: AuditLog[]; total: number }> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (action) params.set('action', action);
+    return request(`/api/v1/audit/logs?${params.toString()}`);
+  },
+  getTranscript(id: number): Promise<{ id: number; content: string }> {
+    return request(`/api/v1/audit/logs/${id}/transcript`);
+  },
+};
+
+export function buildTerminalWSUrl(ticket: string, cols: number, rows: number): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const params = new URLSearchParams({
+    ticket,
+    cols: String(cols),
+    rows: String(rows),
+  });
+  return `${proto}//${window.location.host}/api/v1/ws/terminal?${params.toString()}`;
+}
+

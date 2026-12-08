@@ -1,0 +1,15 @@
+.DS_Store
+node_modules/
+frontend/dist/
+backend/internal/server/dist/*
+!backend/internal/server/dist/index.html
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+deploy/**/.env
+deploy/**/frpc.toml
+deploy/**/frps.toml
+deploy/**/Caddyfile
+

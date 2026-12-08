@@ -1,0 +1,190 @@
+<template>
+  <div class="modal-backdrop" @click.self="$emit('close')">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>{{ editingSession ? '编辑设备会话' : '新建设备会话' }}</h3>
+        <button class="icon-btn" @click="$emit('close')">✕</button>
+      </div>
+
+      <form class="modal-body" @submit.prevent="submit">
+        <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label>显示名称</label>
+            <input v-model="form.name" class="input-field" placeholder="Core-SW-01" required />
+          </div>
+
+          <div class="form-group">
+            <label>所属分组</label>
+            <select v-model="form.group_id" class="input-field">
+              <option :value="null">（未分组）</option>
+              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>协议</label>
+            <select v-model="form.protocol" class="input-field" @change="onProtocolChange">
+              <option value="ssh">SSH</option>
+              <option value="telnet">Telnet</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>字符编码</label>
+            <select v-model="form.encoding" class="input-field">
+              <option value="utf-8">UTF-8</option>
+              <option value="gbk">GBK (中文老设备)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>主机地址 (IP / 域名)</label>
+            <input v-model="form.host" class="input-field" placeholder="192.168.10.1" required />
+          </div>
+
+          <div class="form-group">
+            <label>端口</label>
+            <input v-model.number="form.port" type="number" min="1" max="65535" class="input-field" required />
+          </div>
+
+          <div class="form-group">
+            <label>用户名</label>
+            <input v-model="form.username" class="input-field" placeholder="admin" />
+          </div>
+
+          <div class="form-group">
+            <label>认证方式</label>
+            <select v-model="form.auth_type" class="input-field">
+              <option value="password">密码</option>
+              <option v-if="form.protocol === 'ssh'" value="private_key">SSH 私钥</option>
+              <option value="interactive">交互式手输</option>
+            </select>
+          </div>
+
+          <div v-if="form.auth_type !== 'private_key'" class="form-group full">
+            <label>
+              密码
+              <span v-if="editingSession?.has_password" style="color: #60a5fa">
+                (已保存密码，留空则保持不变)
+              </span>
+            </label>
+            <input v-model="form.password" type="password" class="input-field" placeholder="输入设备密码..." />
+            <label v-if="editingSession?.has_password" class="checkbox-row" style="margin-top: 4px">
+              <input v-model="form.clear_password" type="checkbox" />
+              <span>清除已保存的密码</span>
+            </label>
+          </div>
+
+          <template v-if="form.protocol === 'ssh' && form.auth_type === 'private_key'">
+            <div class="form-group full">
+              <label>
+                SSH 私钥 (PEM)
+                <span v-if="editingSession?.has_private_key" style="color: #60a5fa">(已保存私钥，留空不变)</span>
+              </label>
+              <textarea
+                v-model="form.private_key"
+                rows="4"
+                class="input-field"
+                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              ></textarea>
+            </div>
+            <div class="form-group full">
+              <label>私钥口令 (可选)</label>
+              <input v-model="form.passphrase" type="password" class="input-field" placeholder="Passphrase" />
+            </div>
+          </template>
+
+          <div v-if="form.protocol === 'ssh'" class="form-group full">
+            <label class="checkbox-row">
+              <input v-model="form.legacy_ssh" type="checkbox" />
+              <span>启用老旧网络设备 SSH 兼容算法 (SHA1 / CBC / ssh-rsa，适配老思科/华为/H3C)</span>
+            </label>
+          </div>
+
+          <div v-if="form.protocol === 'telnet'" class="form-group full">
+            <label class="checkbox-row">
+              <input v-model="form.telnet_auto_login" type="checkbox" />
+              <span>检测到 Username:/Password: 提示时自动填充凭据</span>
+            </label>
+          </div>
+
+          <div class="form-group full">
+            <label>备注</label>
+            <input v-model="form.notes" class="input-field" placeholder="机房位置、设备型号等..." />
+          </div>
+        </div>
+
+        <div class="modal-footer" style="margin: 8px -16px -16px">
+          <button class="btn" type="button" @click="$emit('close')">取消</button>
+          <button class="btn btn-primary" type="submit" :disabled="saving">
+            {{ saving ? '保存中...' : '保存会话' }}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { reactive, ref } from 'vue';
+import { api, ApiError } from '../api/client';
+import type { DeviceSession, SessionFormPayload, SessionGroup } from '../types';
+
+const props = defineProps<{
+  groups: SessionGroup[];
+  editingSession: DeviceSession | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'saved', session: DeviceSession): void;
+}>();
+
+const form = reactive<SessionFormPayload>({
+  group_id: props.editingSession?.group_id ?? null,
+  name: props.editingSession?.name ?? '',
+  protocol: props.editingSession?.protocol ?? 'ssh',
+  host: props.editingSession?.host ?? '',
+  port: props.editingSession?.port ?? 22,
+  username: props.editingSession?.username ?? 'admin',
+  auth_type: props.editingSession?.auth_type ?? 'password',
+  password: '',
+  private_key: '',
+  passphrase: '',
+  clear_password: false,
+  legacy_ssh: props.editingSession?.legacy_ssh ?? false,
+  encoding: props.editingSession?.encoding ?? 'utf-8',
+  telnet_auto_login: props.editingSession?.telnet_auto_login ?? false,
+  notes: props.editingSession?.notes ?? '',
+});
+
+const saving = ref(false);
+const errorMsg = ref('');
+
+function onProtocolChange() {
+  if (form.protocol === 'ssh' && form.port === 23) {
+    form.port = 22;
+  } else if (form.protocol === 'telnet') {
+    if (form.port === 22) form.port = 23;
+    if (form.auth_type === 'private_key') form.auth_type = 'password';
+  }
+}
+
+async function submit() {
+  saving.value = true;
+  errorMsg.value = '';
+  try {
+    const saved = props.editingSession
+      ? await api.updateSession(props.editingSession.id, form)
+      : await api.createSession(form);
+    emit('saved', saved);
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.message : '保存失败';
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+

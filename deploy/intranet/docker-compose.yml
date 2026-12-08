@@ -1,0 +1,29 @@
+services:
+  netops-web:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: netops-bastion:latest
+    container_name: netops-web
+    restart: unless-stopped
+    # 推荐 host 模式：与宿主机共享公司内网路由和 DNS，避免 Docker 默认网段冲突
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      - LISTEN_ADDR=${LISTEN_ADDR:-127.0.0.1:8080}
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
+
+  frpc:
+    image: fatedier/frpc:v0.61.1
+    container_name: netops-frpc
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - netops-web
+    volumes:
+      - ./frpc.toml:/etc/frp/frpc.toml:ro
+    command: ["-c", "/etc/frp/frpc.toml"]
+

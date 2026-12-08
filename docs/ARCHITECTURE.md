@@ -1,0 +1,359 @@
+# NetOps Bastion — 系统架构与开发规范文档
+
+> **文档状态**: 规范基线 v1.0（文档先行，前后端及部署配置必须与本文档 100% 保持同步）  
+> **目标场景**: 公司内网 Linux 主机容器化部署 WebSSH / WebTelnet 运维平台，通过 `frpc`（TLS 反向隧道）穿透至具备域名的甲骨文 VPS（`frps` + `Caddy` HTTPS/WSS 反代），实现从家庭浏览器安全管理公司内网 SSH / Telnet 网络设备。
+
+---
+
+## 1. 总体架构与网络拓扑
+
+```text
+[家庭浏览器]
+    │  HTTPS + WSS (TCP 443, Let's Encrypt TLS)
+    ▼
+[甲骨文 VPS: Caddy 容器]
+    │  HTTP/WS 反代 -> 127.0.0.1:18080
+    ▼
+[甲骨文 VPS: frps 容器]  (仅将后端映射端口绑定到 127.0.0.1)
+    ▲  TLS 加密反向隧道 + 心跳保活 (适配公司 NAT 地址池出网)
+    │
+[公司内网 Linux 主机: frpc 容器]
+    │  本地转发 -> 127.0.0.1:8080
+    ▼
+[公司内网 Linux 主机: netops-web 容器]  (推荐 network_mode: host 避免 Docker 网段冲突)
+    │  SSH (TCP 22/自定义) / Telnet (TCP 23/自定义)
+    ▼
+[公司内网网络设备: 交换机 / 路由器 / 防火墙 / Linux 服务器]
+```
+
+### 核心技术栈
+- **后端**: Go 1.26（单二进制文件，内置 `embed.FS` 托管前端静态资源）
+  - HTTP 路由: 标准库 `net/http` (Go 1.22+ 方法路径路由)
+  - WebSocket: `github.com/gorilla/websocket`
+  - SSH 客户端: `golang.org/x/crypto/ssh`（支持现代算法与老旧网络设备 Legacy 算法按设备切换，兼容 `password`、`keyboard-interactive`、`private_key`）
+  - Telnet 客户端: 自研 RFC 854 状态机（支持 `IAC` 协商、`NAWS` 窗口尺寸同步、`TTYPE`、`ECHO/SGA`、以及 `UTF-8` / `GBK` 双向转码）
+  - 存储: 纯 Go SQLite（`modernc.org/sqlite`，零 CGO 依赖，开启 WAL 模式）
+- **前端**: Vue 3 + TypeScript + Vite + `xterm.js` (`@xterm/xterm`, `@xterm/addon-fit`) + `qrcode`
+  - 仿 MobaXterm 桌面级工作台布局：顶部功能工具栏、左侧分组会话树与快速过滤、右侧多标签 + 分屏终端、MultiExec 批量命令广播。
+- **容器化**:
+  - 多阶段 `Dockerfile`（`node:20-alpine` 构建前端 → `golang:1.26-alpine` 静态编译含前端资源的 Go 二进制 → `alpine:3.21` 极简运行镜像）。
+  - `deploy/intranet/` 与 `deploy/vps/` 提供完整的 `docker-compose.yml` 与配置模板。
+
+---
+
+## 2. 目录结构规范
+
+```text
+/root/pr
+├── docs/
+│   └── ARCHITECTURE.md
+├── backend/
+│   ├── cmd/server/main.go
+│   ├── internal/
+│   │   ├── config/config.go
+│   │   ├── crypto/
+│   │   │   ├── crypto.go
+│   │   │   └── crypto_test.go
+│   │   ├── db/
+│   │   │   ├── db.go
+│   │   │   └── models.go
+│   │   ├── terminal/
+│   │   │   ├── encoding.go
+│   │   │   ├── manager.go
+│   │   │   ├── ssh_client.go
+│   │   │   ├── telnet_client.go
+│   │   │   └── terminal_test.go
+│   │   └── server/
+│   │       ├── dist/
+│   │       │   └── index.html
+│   │       ├── audit_handlers.go
+│   │       ├── auth_handlers.go
+│   │       ├── router.go
+│   │       ├── router_test.go
+│   │       ├── session_handlers.go
+│   │       ├── static.go
+│   │       └── ws_handler.go
+│   ├── go.mod
+│   └── go.sum
+├── frontend/
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   └── src/
+│       ├── main.ts
+│       ├── App.vue
+│       ├── api/client.ts
+│       ├── types/index.ts
+│       ├── components/
+│       │   ├── LoginView.vue
+│       │   ├── TopToolbar.vue
+│       │   ├── SessionSidebar.vue
+│       │   ├── TerminalStage.vue
+│       │   ├── TerminalPane.vue
+│       │   ├── SessionModal.vue
+│       │   ├── QuickConnectModal.vue
+│       │   ├── AuditModal.vue
+│       │   └── SettingsModal.vue
+│       └── styles/main.css
+├── deploy/
+│   ├── intranet/
+│   │   ├── docker-compose.yml
+│   │   ├── frpc.toml.example
+│   │   └── .env.example
+│   └── vps/
+│       ├── docker-compose.yml
+│       ├── frps.toml.example
+│       └── Caddyfile.example
+├── Dockerfile
+├── .dockerignore
+├── .gitignore
+└── README.md
+```
+
+---
+
+## 3. 安全设计规范
+
+1. **首次初始化（Bootstrap）**:
+   - 系统启动时若 `users` 表为空，仅允许通过 `POST /api/v1/auth/setup` 创建首个管理员账号，初始化完成后该接口永久失效（返回 `403`）。
+2. **密码与双因素认证（2FA / TOTP）**:
+   - 登录密码使用 `bcrypt`（cost 12）哈希存储。
+   - 支持基于 RFC 6238 的 6 位 TOTP 动态口令（30 秒周期，容忍 ±1 步时间偏差）。
+   - 登录接口受 IP 维度速率限制保护（5 分钟内连续失败 5 次触发临时锁定，返回 `429`）。
+   - 开启 TOTP 后，密码校验通过仅颁发 5 分钟有效期的 `challenge_token`，必须通过 `POST /api/v1/auth/login/totp` 校验动态口令后才签发正式会话 Cookie。
+   - 支持环境变量 `REQUIRE_2FA=true` 强制开启策略（未绑定时登录后提示立即绑定）。
+3. **会话令牌与 Cookie 安全**:
+   - 认证成功后签发 HS256 JWT，写入 `HttpOnly`、`SameSite=Lax` Cookie（`netops_token`）；若请求为 HTTPS 或配置 `COOKIE_SECURE=true` 则自动附加 `Secure` 标记。
+4. **设备凭证静态加密**:
+   - 设备密码与 SSH 私钥/口令在写入 SQLite 前，使用 **AES-256-GCM**（随机 12 字节 Nonce）加密存储。
+   - 主密钥来自环境变量 `APP_MASTER_KEY`；若未配置，首次启动将在 `DATA_DIR/.master.key` 自动生成并按 `0600` 权限持久化，保证容器重启后仍可解密。
+   - **所有 HTTP API 响应严禁返回明文或密文密码/私钥**，仅返回布尔状态 `has_password` / `has_private_key`。
+5. **WebSocket 票据机制**:
+   - 禁止在 WebSocket URL Query 中传递设备密码或敏感参数。
+   - 客户端先调用 `POST /api/v1/terminal/tickets` 获取一次性短时票据 `ticket`（UUID，30 秒过期，仅限当前登录用户使用一次），随后通过 `/api/v1/ws/terminal?ticket=<uuid>&cols=120&rows=36` 建立连接。
+6. **审计与会话记录**:
+   - 记录所有认证事件、会话增删改、终端连接/断开及耗时/流量字节数至 `audit_logs` 表。
+   - 终端输出流同步写入 `DATA_DIR/transcripts/<audit_id>.log`（仅记录脱敏输出流，不记录登录密码明文提交参数），支持在审计面板查看。
+
+---
+
+## 4. 数据库 Schema（SQLite）
+
+### 4.1 `users`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER PK AUTOINCREMENT | 用户 ID |
+| `username` | TEXT UNIQUE NOT NULL | 用户名 |
+| `password_hash` | TEXT NOT NULL | bcrypt 密码哈希 |
+| `totp_secret_enc` | TEXT | AES-GCM 加密后的 Base32 TOTP 密钥 |
+| `totp_enabled` | INTEGER NOT NULL DEFAULT 0 | `0` 未启用 / `1` 已启用 |
+| `created_at` | DATETIME NOT NULL | 创建时间 |
+| `updated_at` | DATETIME NOT NULL | 更新时间 |
+
+### 4.2 `session_groups`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER PK AUTOINCREMENT | 分组 ID |
+| `name` | TEXT NOT NULL | 分组名称 |
+| `parent_id` | INTEGER REFERENCES `session_groups(id)` ON DELETE CASCADE | 父分组 ID（NULL 表示顶级） |
+| `sort_order` | INTEGER NOT NULL DEFAULT 0 | 排序权重 |
+| `created_at` | DATETIME NOT NULL | 创建时间 |
+
+### 4.3 `device_sessions`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER PK AUTOINCREMENT | 设备会话 ID |
+| `group_id` | INTEGER REFERENCES `session_groups(id)` ON DELETE SET NULL | 所属分组 ID |
+| `name` | TEXT NOT NULL | 展示名称（如 `Core-SW-01`） |
+| `protocol` | TEXT NOT NULL | `ssh` 或 `telnet` |
+| `host` | TEXT NOT NULL | 目标 IP 或内网域名 |
+| `port` | INTEGER NOT NULL | 端口（默认 SSH `22` / Telnet `23`） |
+| `username` | TEXT NOT NULL DEFAULT '' | 登录用户名 |
+| `auth_type` | TEXT NOT NULL DEFAULT 'password' | `password` / `private_key` / `interactive` |
+| `password_enc` | TEXT NOT NULL DEFAULT '' | AES-GCM 加密密码 |
+| `private_key_enc` | TEXT NOT NULL DEFAULT '' | AES-GCM 加密私钥 |
+| `passphrase_enc` | TEXT NOT NULL DEFAULT '' | AES-GCM 加密私钥口令 |
+| `legacy_ssh` | INTEGER NOT NULL DEFAULT 0 | `1` 启用老旧交换机 SSH 算法兼容 |
+| `encoding` | TEXT NOT NULL DEFAULT 'utf-8' | `utf-8` 或 `gbk` |
+| `telnet_auto_login` | INTEGER NOT NULL DEFAULT 0 | `1` 时检测到登录提示自动填充用户名密码 |
+| `notes` | TEXT NOT NULL DEFAULT '' | 备注 |
+| `created_at` | DATETIME NOT NULL | 创建时间 |
+| `updated_at` | DATETIME NOT NULL | 更新时间 |
+
+### 4.4 `audit_logs`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | INTEGER PK AUTOINCREMENT | 审计 ID |
+| `user_id` | INTEGER | 操作用户 ID |
+| `username` | TEXT NOT NULL | 用户名快照 |
+| `action` | TEXT NOT NULL | 事件类型：`auth_setup` / `auth_login` / `auth_login_failed` / `auth_logout` / `auth_2fa_enabled` / `auth_2fa_disabled` / `session_create` / `session_update` / `session_delete` / `terminal_connect` / `terminal_disconnect` |
+| `target` | TEXT NOT NULL DEFAULT '' | 目标描述（如 `ssh://192.168.10.1:22 (Core-SW)`） |
+| `client_ip` | TEXT NOT NULL DEFAULT '' | 来源 IP（优先读取反向代理 `X-Forwarded-For` / `X-Real-IP`） |
+| `detail` | TEXT NOT NULL DEFAULT '' | 详情或错误信息 |
+| `transcript_path` | TEXT NOT NULL DEFAULT '' | 相对转录日志文件名（仅终端会话） |
+| `duration_ms` | INTEGER NOT NULL DEFAULT 0 | 会话持续毫秒数 |
+| `created_at` | DATETIME NOT NULL | 记录时间 |
+
+---
+
+## 5. REST & WebSocket API 契约
+
+所有 REST 接口前缀为 `/api/v1`，JSON 请求/响应统一 `Content-Type: application/json`。错误响应统一格式：
+```json
+{ "error": "human-readable message", "code": "ERROR_CODE" }
+```
+
+### 5.1 健康检查与认证接口
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/health` | 无 | 返回 `{ "status": "ok" }` |
+| `GET` | `/api/v1/auth/status` | 无 | 返回 `{ "initialized": bool, "authenticated": bool, "require_2fa": bool, "user"?: { "id": int, "username": string, "totp_enabled": bool } }` |
+| `POST` | `/api/v1/auth/setup` | 仅未初始化时 | 请求 `{ "username": string, "password": string }`；创建管理员并自动登录，返回用户信息 |
+| `POST` | `/api/v1/auth/login` | 无 | 请求 `{ "username": string, "password": string }`；若未启用 2FA 返回 `{ "status": "authenticated", "user": ... }` 并置 Cookie；若已启用 2FA 返回 `{ "status": "totp_required", "challenge_token": string }` |
+| `POST` | `/api/v1/auth/login/totp` | 无（需 `challenge_token`） | 请求 `{ "challenge_token": string, "code": string }`；校验通过后置 Cookie 并返回 `{ "status": "authenticated", "user": ... }` |
+| `POST` | `/api/v1/auth/logout` | Cookie | 清除认证 Cookie 并记录审计日志 |
+| `POST` | `/api/v1/auth/password` | Cookie | 请求 `{ "current_password": string, "new_password": string }`；修改当前用户密码 |
+| `POST` | `/api/v1/auth/2fa/setup` | Cookie | 生成新的 TOTP 密钥（未立即启用），返回 `{ "secret": string, "otpauth_url": string }` |
+| `POST` | `/api/v1/auth/2fa/enable` | Cookie | 请求 `{ "code": string }`；验证通过后启用 2FA |
+| `POST` | `/api/v1/auth/2fa/disable` | Cookie | 请求 `{ "password": string, "code": string }`；校验密码与当前 TOTP 后关闭 2FA |
+
+### 5.2 会话分组与设备会话管理接口（均需 Cookie 鉴权）
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/groups` | 获取全部会话分组列表 `{ "groups": SessionGroup[] }` |
+| `POST` | `/api/v1/groups` | 创建分组 `{ "name": string, "parent_id"?: number \| null, "sort_order"?: number }` |
+| `PUT` | `/api/v1/groups/{id}` | 更新分组 `{ "name": string, "parent_id"?: number \| null, "sort_order"?: number }` |
+| `DELETE` | `/api/v1/groups/{id}` | 删除分组（组内设备的 `group_id` 置空） |
+| `GET` | `/api/v1/sessions` | 获取设备会话列表 `{ "sessions": DeviceSession[] }`（不含敏感明文） |
+| `POST` | `/api/v1/sessions` | 新建设备会话 |
+| `PUT` | `/api/v1/sessions/{id}` | 更新设备会话（`password`/`private_key`/`passphrase` 留空或省略表示保留原密文；传 `"__CLEAR__"` 或布尔标记 `clear_password` 可清空） |
+| `DELETE` | `/api/v1/sessions/{id}` | 删除设备会话 |
+
+#### `DeviceSession` 响应对象结构
+```json
+{
+  "id": 1,
+  "group_id": 1,
+  "name": "Core-SW-01",
+  "protocol": "ssh",
+  "host": "192.168.10.1",
+  "port": 22,
+  "username": "admin",
+  "auth_type": "password",
+  "has_password": true,
+  "has_private_key": false,
+  "has_passphrase": false,
+  "legacy_ssh": true,
+  "encoding": "utf-8",
+  "telnet_auto_login": false,
+  "notes": "核心交换机",
+  "created_at": "2026-12-08T05:00:00Z",
+  "updated_at": "2026-12-08T05:00:00Z"
+}
+```
+
+### 5.3 终端连接票据与 WebSocket 契约（均需 Cookie 鉴权）
+
+1. **申请一次性连接票据**: `POST /api/v1/terminal/tickets`
+   - 连接已保存设备:
+     ```json
+     { "session_id": 1 }
+     ```
+   - 快速连接（Quick Connect，不落库）:
+     ```json
+     {
+       "quick": {
+         "name": "Quick SSH",
+         "protocol": "ssh",
+         "host": "192.168.10.2",
+         "port": 22,
+         "username": "admin",
+         "auth_type": "password",
+         "password": "secret",
+         "private_key": "",
+         "passphrase": "",
+         "legacy_ssh": true,
+         "encoding": "utf-8",
+         "telnet_auto_login": false
+       }
+     }
+     ```
+   - 响应 `201 Created`:
+     ```json
+     { "ticket": "uuid-v4", "expires_in": 30 }
+     ```
+
+2. **WebSocket 终端通道**: `GET /api/v1/ws/terminal?ticket=<uuid>&cols=120&rows=36`
+   - **Client → Server**:
+     - `BinaryMessage`: 原始终端输入字节（`UTF-8` 编码，若设备为 `gbk` 由后端转码后发送给设备）
+     - `TextMessage` (JSON):
+       - 调整窗口尺寸: `{"type":"resize","cols":140,"rows":40}`
+       - 心跳: `{"type":"ping"}`
+   - **Server → Client**:
+     - `BinaryMessage`: 原始终端输出字节（若设备为 `gbk` 由后端转为 `UTF-8` 后下发给 `xterm.js`）
+     - `TextMessage` (JSON):
+       - 状态变更: `{"type":"status","state":"connecting"|"connected"|"closed","message":"..."}`
+       - 错误提示: `{"type":"error","message":"..."}`
+       - 心跳响应: `{"type":"pong"}`
+
+### 5.4 审计接口（均需 Cookie 鉴权）
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/audit/logs?limit=100&offset=0&action=` | 分页查询审计日志 `{ "logs": AuditLog[], "total": int }` |
+| `GET` | `/api/v1/audit/logs/{id}/transcript` | 读取指定终端连接记录的文本转录内容 `{ "id": int, "content": string }` |
+
+---
+
+## 6. 前端交互与仿 MobaXterm UI 规范
+
+1. **TopToolbar（顶部 MobaXterm 风格功能栏）**:
+   - `Session`: 打开新建设备会话弹窗
+   - `Quick Connect`: 打开快速连接弹窗（SSH / Telnet 直连）
+   - `Split`: 切换布局模式（`1x1 单屏`、`1x2 左右分屏`、`2x1 上下分屏`、`2x2 四分屏`）
+   - `MultiExec`: 开启/关闭批量广播执行模式
+   - `Audit`: 打开审计日志与终端转录查看器
+   - `Settings`: 打开密码修改与 2FA（二维码绑定）设置弹窗
+   - `Logout`: 退出登录
+2. **SessionSidebar（左侧可折叠会话树）**:
+   - 顶部实时过滤输入框（按名称、IP/Host、协议过滤）+ 新建分组/新建会话按钮
+   - 树形展示分组折叠目录与设备列表（SSH 与 Telnet 区分图标及标签，标识 `[Legacy]` 或 `[GBK]` 标签）
+   - 双击设备在当前焦点分屏（Pane）新建标签页并自动建连；悬停操作按钮支持编辑/删除/复制连接
+3. **TerminalStage & TerminalPane（右侧多标签 + 分屏 + MultiExec）**:
+   - 所有已打开的会话保留在 `openTabs` 列表中，各自持有独立的 `xterm.js` 实例与 WebSocket 连接；**切换标签页或调整分屏模式时不销毁组件（使用 `v-show` / 保持挂载），仅重新计算 `fitAddon.fit()` 并发送 `resize`**。
+   - **Split 分屏**: 支持 `1x1`、`1x2`、`2x1`、`2x2`。每个可见分屏拥有独立的焦点高亮边框与标签选择条，用户可点击任意分屏设为当前激活分屏，新建或双击会话将打开在该分屏内，也可将标签移至其他分屏。
+   - **MultiExec 批量执行**:
+     - 开启后顶部出现 MultiExec 控制条，列出所有已连接标签的勾选框（支持全选/反选）。
+     - 提供两种直观操作方式：
+       1. **实时同步广播开关（Live Keystroke Sync）**: 开启时，在任意已勾选终端内的按键输入会同步广播发送到所有已勾选的终端。
+       2. **批量指令输入框（Command Broadcast）**: 输入一条或多条命令并点击 `Send (+ Enter)`，一次性下发至全部已勾选终端，适合交换机批量巡检。
+
+---
+
+## 7. 环境变量配置表
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `LISTEN_ADDR` | `:8080` | 后端监听地址 |
+| `DATA_DIR` | `./data` | SQLite DB、自动生成的 `.master.key` 与 `transcripts/` 存放目录 |
+| `APP_MASTER_KEY` | *(空则自动生成)* | 32 字节 Hex/Base64 或任意长度主口令（经 SHA-256 派生为 256-bit AES 密钥） |
+| `JWT_SECRET` | *(空则自动生成)* | JWT 签名密钥（持久化于 `DATA_DIR/.jwt.secret` 保证重启会话不失效） |
+| `COOKIE_SECURE` | `false` | 经由 HTTPS（如 Caddy 反代）对外提供服务时建议设为 `true`（或自动识别 `X-Forwarded-Proto: https`） |
+| `REQUIRE_2FA` | `false` | 设为 `true` 时前端会在未绑定 2FA 的情况下强制引导绑定 |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | 信任 `X-Forwarded-For` / `X-Real-IP` 的代理列表 |
+
+---
+
+## 8. 容器化部署规范
+
+- **公司内网 Linux 主机 (`deploy/intranet/docker-compose.yml`)**:
+  - `netops-web` 与 `frpc` 推荐使用 `network_mode: host`，确保与宿主机拥有完全一致的公司内网设备路由与 DNS 解析能力，避免 Docker 默认 `172.17.0.0/16` 网段与企业内网冲突；`netops-web` 默认仅监听 `127.0.0.1:8080`。
+  - 挂载 `./data:/app/data` 持久化数据库、密钥文件与转录日志。
+- **甲骨文 VPS (`deploy/vps/docker-compose.yml`)**:
+  - `frps` 容器开启 TLS 与强 Token 校验，映射端口仅绑定 `127.0.0.1:18080`。
+  - `caddy` 容器监听 `80/443`，绑定已备案/已解析域名自动签发 HTTPS 证书并反代至 `127.0.0.1:18080`，原生支持 WSS 长连接。
+
