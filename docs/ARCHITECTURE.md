@@ -342,9 +342,10 @@
      - `Ctrl+Shift+C` / `Ctrl+Insert` 复制；`Ctrl+V`（可开关） / `Ctrl+Shift+V` / `Shift+Insert` 粘贴；
      - **选中即复制**（`Copy on Select`，默认开启）与 **右键直接粘贴**（`Right-Click Paste`，默认开启；HTTP 非安全上下文受浏览器限制时提供友好降级提示与 `document.execCommand` 复制兜底）。
    - **终端缩放与快捷键**:
-     - 鼠标悬停终端区域内拦截 `Ctrl + 滚轮`（`{ passive: false }`）调节 `term.options.fontSize`（`10px ~ 28px`）并触发 `fit()` 与后端 `resize`，持久化至 `localStorage`；支持 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`（重置默认 `13.5px`）；
-     - `Ctrl+Shift+F` 开启终端输出搜索条（`@xterm/addon-search`）；`Ctrl+Shift+K` 清空本地终端缓冲；
-     - 全局工作台快捷键：`Alt+1`~`Alt+9` 切换焦点分屏标签、`Alt+W` 关闭当前标签、`Alt+Q` 打开快速连接、`Alt+M` 切换 MultiExec。
+     - 鼠标悬停终端区域内拦截 `Ctrl + 滚轮`（`{ passive: false }`）调节 `term.options.fontSize`（`10px ~ 28px`）并触发 `fit()` 与后端 `resize`，持久化至 `localStorage`；工作台全局捕获 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`（重置默认 `13.5px`），避免焦点不在终端内时误触发浏览器整页缩放；
+     - `Alt+F`（兼容 `Ctrl+Shift+F`）开启焦点分屏的终端输出搜索条（`@xterm/addon-search`，打开后自动聚焦搜索框）；`Ctrl+Shift+K` 清空本地终端缓冲；
+     - 新建或切换终端标签后自动聚焦终端输入框；
+     - 全局工作台快捷键：`Alt+1`~`Alt+9` 切换焦点分屏标签、`Alt+W` 关闭当前标签、`Alt+Q` 打开快速连接、`Alt+M` 切换 MultiExec、`Alt+H` / `F1` 打开帮助。
    - **Split 分屏**: 支持 `1x1`、`1x2`、`2x1`、`2x2`。每个可见分屏拥有独立的焦点高亮边框与标签选择条，用户可点击任意分屏设为当前激活分屏，新建或双击会话将打开在该分屏内，也可将标签移至其他分屏。
    - **MultiExec 批量执行**:
      - 开启后顶部出现 MultiExec 控制条，列出所有已连接标签的勾选框（支持全选/反选）。

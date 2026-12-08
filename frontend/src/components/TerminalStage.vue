@@ -89,7 +89,7 @@
             </span>
           </div>
           <div class="pane-infobar-actions">
-            <button class="icon-btn" title="终端内搜索 (Ctrl+Shift+F)" @click="togglePaneSearch(paneIdx)">🔍</button>
+            <button class="icon-btn" title="终端内搜索 (Alt+F)" @click="togglePaneSearch(paneIdx)">🔍</button>
             <button
               class="icon-btn"
               title="清空本地终端缓冲 (Ctrl+Shift+K)"
@@ -108,13 +108,14 @@
         <!-- Inline Terminal Search Bar -->
         <div v-if="searchOpenByPane[paneIdx] && activeTabForPane(paneIdx)" class="term-search-bar">
           <input
+            :ref="(el) => setSearchInputRef(paneIdx, el)"
             v-model="searchQueryByPane[paneIdx]"
             class="input-field"
             style="max-width: 240px; padding: 3px 8px; font-size: 12px"
-            placeholder="搜索终端输出..."
+            placeholder="搜索终端输出 (Enter 下一个 / Esc 关闭)..."
             @keydown.enter.exact.prevent="runSearch(paneIdx, 'next')"
             @keydown.shift.enter.prevent="runSearch(paneIdx, 'prev')"
-            @keydown.esc="closeSearch(paneIdx)"
+            @keydown.esc.prevent="closeSearch(paneIdx)"
           />
           <button class="btn btn-sm" @click="runSearch(paneIdx, 'prev')">上一个</button>
           <button class="btn btn-sm" @click="runSearch(paneIdx, 'next')">下一个</button>
@@ -126,7 +127,7 @@
             <div style="font-size: 24px">🖥️</div>
             <div>双击左侧设备或点击顶部 QuickConn 在此分屏打开终端</div>
             <div style="font-size: 11px">
-              快捷键: 选中即复制 / 智能 Ctrl+C / Ctrl+V 粘贴 / Ctrl+滚轮 调字号 / Ctrl+Shift+F 搜索
+              快捷键: 选中即复制 / 智能 Ctrl+C / Ctrl+V 粘贴 / Ctrl+滚轮 或 Ctrl+=/- 调字号 / Alt+F 搜索
             </div>
           </div>
         </div>
@@ -183,6 +184,7 @@ const hudNotice = ref('');
 const searchOpenByPane = reactive<Record<number, boolean>>({});
 const searchQueryByPane = reactive<Record<number, string>>({});
 const paneRefs = new Map<string, InstanceType<typeof TerminalPane>>();
+const searchInputRefs = new Map<number, HTMLInputElement>();
 let noticeTimer: number | null = null;
 
 const visiblePaneCount = computed(() => {
@@ -212,6 +214,14 @@ function setPaneRef(tabId: string, el: unknown) {
     paneRefs.set(tabId, el as InstanceType<typeof TerminalPane>);
   } else {
     paneRefs.delete(tabId);
+  }
+}
+
+function setSearchInputRef(paneIdx: number, el: unknown) {
+  if (el) {
+    searchInputRefs.set(paneIdx, el as HTMLInputElement);
+  } else {
+    searchInputRefs.delete(paneIdx);
   }
 }
 
@@ -271,7 +281,35 @@ function clearActivePane(paneIdx: number) {
 }
 
 function togglePaneSearch(paneIdx: number) {
-  searchOpenByPane[paneIdx] = !searchOpenByPane[paneIdx];
+  const next = !searchOpenByPane[paneIdx];
+  searchOpenByPane[paneIdx] = next;
+  if (next) {
+    void nextTick(() => {
+      const input = searchInputRefs.get(paneIdx);
+      input?.focus();
+      input?.select();
+    });
+  } else {
+    const active = activeTabForPane(paneIdx);
+    if (active) paneRefs.get(active.tabId)?.focusTerminal();
+  }
+}
+
+function toggleFocusedSearch() {
+  const paneIdx = props.focusedPane < visiblePaneCount.value ? props.focusedPane : 0;
+  if (!activeTabForPane(paneIdx)) {
+    showHudNotice('请先在当前分屏打开一个终端再搜索');
+    return;
+  }
+  togglePaneSearch(paneIdx);
+}
+
+function focusTabTerminal(tabId: string) {
+  void nextTick(() => {
+    const inst = paneRefs.get(tabId);
+    inst?.fitAndResize();
+    inst?.focusTerminal();
+  });
 }
 
 function closeSearch(paneIdx: number) {
@@ -284,7 +322,7 @@ function handleToggleSearchFromTab(tabId: string) {
   const tab = props.tabs.find((t) => t.tabId === tabId);
   if (!tab) return;
   const p = effectivePane(tab);
-  searchOpenByPane[p] = !searchOpenByPane[p];
+  togglePaneSearch(p);
 }
 
 function runSearch(paneIdx: number, dir: 'next' | 'prev') {
@@ -339,4 +377,10 @@ watch(
   },
   { deep: true },
 );
+
+defineExpose({
+  toggleFocusedSearch,
+  showHudNotice,
+  focusTabTerminal,
+});
 </script>

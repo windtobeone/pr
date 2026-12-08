@@ -150,7 +150,7 @@ onMounted(() => {
     if (e.key === 'F1') {
       return false;
     }
-    if (e.altKey && !ctrlOrMeta && ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'w', 'q', 'm', 'h'].includes(key)) {
+    if (e.altKey && !ctrlOrMeta && ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'w', 'q', 'm', 'h', 'f'].includes(key)) {
       return false;
     }
 
@@ -198,12 +198,8 @@ onMounted(() => {
       return false;
     }
 
-    // Ctrl+Shift+F -> toggle terminal output search
+    // Ctrl+Shift+F -> handled globally in capture phase; prevent xterm from emitting control char
     if (ctrlOrMeta && e.shiftKey && key === 'f') {
-      if (e.type === 'keydown') {
-        e.preventDefault();
-        emit('toggle-search', props.tab.tabId);
-      }
       return false;
     }
 
@@ -216,25 +212,19 @@ onMounted(() => {
       return false;
     }
 
-    // Ctrl+= / Ctrl+- / Ctrl+0 -> font size adjust / reset
+    // Ctrl+= / Ctrl+- / Ctrl+0 -> handled globally in capture phase; prevent xterm side effects
     if (
       ctrlOrMeta &&
       !e.altKey &&
-      (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '_' || e.key === '0')
+      (e.key === '=' ||
+        e.key === '+' ||
+        e.key === '-' ||
+        e.key === '_' ||
+        e.key === '0' ||
+        e.code === 'Equal' ||
+        e.code === 'Minus' ||
+        e.code === 'Digit0')
     ) {
-      if (e.type === 'keydown') {
-        e.preventDefault();
-        if (e.key === '0') {
-          const size = resetFontSize();
-          showNotice(`终端字号已重置: ${size}px`);
-        } else if (e.key === '=' || e.key === '+') {
-          const size = adjustFontSize(1);
-          showNotice(`终端字号: ${size}px`);
-        } else {
-          const size = adjustFontSize(-1);
-          showNotice(`终端字号: ${size}px`);
-        }
-      }
       return false;
     }
 
@@ -244,6 +234,7 @@ onMounted(() => {
   if (containerRef.value) {
     term.open(containerRef.value);
     fitAddon.fit();
+    term.focus();
     containerRef.value.addEventListener('wheel', handleWheel, { passive: false });
   }
 

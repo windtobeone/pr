@@ -93,7 +93,7 @@
             <div><strong>快捷键速查：</strong></div>
             <div>• 复制：智能 <code>Ctrl+C</code>（有选区时复制，无选区发中断） / <code>Ctrl+Shift+C</code> / <code>Ctrl+Insert</code></div>
             <div>• 粘贴：<code>Ctrl+V</code> / <code>Ctrl+Shift+V</code> / <code>Shift+Insert</code> / 鼠标右键</div>
-            <div>• 缩放与搜索：终端内 <code>Ctrl+滚轮</code> / <code>Ctrl+=/-/0</code> 调字号；<code>Ctrl+Shift+F</code> 搜索；<code>Ctrl+Shift+K</code> 清屏</div>
+            <div>• 缩放与搜索：终端内 <code>Ctrl+滚轮</code> / 全局 <code>Ctrl+=/-/0</code> 调字号；<code>Alt+F</code>（或 <code>Ctrl+Shift+F</code>）搜索；<code>Ctrl+Shift+K</code> 清屏</div>
             <div>• 工作台：<code>Alt+1..9</code> 切标签；<code>Alt+W</code> 关标签；<code>Alt+Q</code> 快速连接；<code>Alt+M</code> 切换 MultiExec</div>
           </div>
         </div>

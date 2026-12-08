@@ -57,11 +57,11 @@
               </tr>
               <tr>
                 <td><code>Ctrl+=</code> / <code>Ctrl+-</code> / <code>Ctrl+0</code></td>
-                <td>放大 / 缩小 / 重置终端字号为默认 <code>13.5px</code></td>
+                <td>全局拦截浏览器缩放，改为放大 / 缩小 / 重置终端字号（默认 <code>13.5px</code>）</td>
               </tr>
               <tr>
-                <td><code>Ctrl+Shift+F</code></td>
-                <td>打开当前分屏的终端输出搜索条（<code>Enter</code> 下一个，<code>Shift+Enter</code> 上一个，<code>Esc</code> 关闭）</td>
+                <td><code>Alt+F</code> (兼容 <code>Ctrl+Shift+F</code>)</td>
+                <td>打开当前焦点分屏的终端输出搜索条（避开中文输入法简繁切换冲突；<code>Enter</code> 下一个，<code>Shift+Enter</code> 上一个，<code>Esc</code> 关闭）</td>
               </tr>
               <tr>
                 <td><code>Ctrl+Shift+K</code></td>

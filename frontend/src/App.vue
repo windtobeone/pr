@@ -44,6 +44,7 @@
       />
 
       <TerminalStage
+        ref="terminalStageRef"
         :tabs="openTabs"
         :split-mode="splitMode"
         :focused-pane="focusedPane"
@@ -98,6 +99,7 @@ import SessionSidebar from './components/SessionSidebar.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import TerminalStage from './components/TerminalStage.vue';
 import TopToolbar from './components/TopToolbar.vue';
+import { adjustFontSize, resetFontSize } from './utils/terminalPrefs';
 import type {
   AuthUser,
   DeviceSession,
@@ -128,6 +130,7 @@ const showQuickConnect = ref(false);
 const showAudit = ref(false);
 const showSettings = ref(false);
 const showHelp = ref(false);
+const terminalStageRef = ref<InstanceType<typeof TerminalStage> | null>(null);
 
 let tabCounter = 1;
 
@@ -260,6 +263,7 @@ function openTerminalTab(meta: {
     multiExecSelected: true,
   });
   activeTabByPane[targetPane] = tabId;
+  terminalStageRef.value?.focusTabTerminal(tabId);
 }
 
 async function connectSavedSession(sess: DeviceSession) {
@@ -366,14 +370,62 @@ function selectAllMultiExec(checked: boolean) {
 
 function handleGlobalKeydown(e: KeyboardEvent) {
   if (!currentUser.value) return;
+  const key = e.key.toLowerCase();
+  const ctrlOrMeta = e.ctrlKey || e.metaKey;
+
+  // Global font zoom capture so Ctrl+= / Ctrl+- / Ctrl+0 adjust terminal font instead of browser page zoom
+  if (
+    ctrlOrMeta &&
+    !e.altKey &&
+    !e.shiftKey &&
+    (e.key === '=' ||
+      e.key === '+' ||
+      e.key === '-' ||
+      e.key === '_' ||
+      e.key === '0' ||
+      e.code === 'Equal' ||
+      e.code === 'Minus' ||
+      e.code === 'Digit0' ||
+      e.code === 'NumpadAdd' ||
+      e.code === 'NumpadSubtract' ||
+      e.code === 'Numpad0')
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') {
+      const size = resetFontSize();
+      terminalStageRef.value?.showHudNotice(`终端字号已重置: ${size}px`);
+    } else if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+      const size = adjustFontSize(-1);
+      terminalStageRef.value?.showHudNotice(`终端字号: ${size}px`);
+    } else {
+      const size = adjustFontSize(1);
+      terminalStageRef.value?.showHudNotice(`终端字号: ${size}px`);
+    }
+    return;
+  }
+
+  // Fallback Ctrl+Shift+F for environments where OS/IME doesn't intercept it
+  if (ctrlOrMeta && e.shiftKey && !e.altKey && key === 'f') {
+    e.preventDefault();
+    e.stopPropagation();
+    terminalStageRef.value?.toggleFocusedSearch();
+    return;
+  }
+
   if (e.key === 'F1') {
     e.preventDefault();
     showHelp.value = !showHelp.value;
     return;
   }
-  if (!e.altKey || e.ctrlKey || e.metaKey) return;
-  const key = e.key.toLowerCase();
+  if (!e.altKey || ctrlOrMeta) return;
 
+  if (key === 'f') {
+    e.preventDefault();
+    e.stopPropagation();
+    terminalStageRef.value?.toggleFocusedSearch();
+    return;
+  }
   if (key === 'h') {
     e.preventDefault();
     showHelp.value = !showHelp.value;
@@ -406,17 +458,18 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     if (paneTabs[idx]) {
       e.preventDefault();
       activeTabByPane[paneIdx] = paneTabs[idx].tabId;
+      terminalStageRef.value?.focusTabTerminal(paneTabs[idx].tabId);
     }
   }
 }
 
 onMounted(() => {
   void bootstrap();
-  window.addEventListener('keydown', handleGlobalKeydown);
+  window.addEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleGlobalKeydown);
+  window.removeEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 </script>
 
