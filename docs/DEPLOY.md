@@ -156,7 +156,7 @@
      limit_req_zone $binary_remote_addr zone=netops_login:10m rate=10r/m;
      ```
    - 按 [deploy/vps/nginx-netops.conf.example](../deploy/vps/nginx-netops.conf.example) 配置站点：
-     - 对 `location ~ ^/api/v1/auth/login(?:/totp)?$` 启用 `limit_req zone=netops_login burst=5 nodelay;` 与 `limit_req_status 429;`（`rate=10r/m` + `burst=5` 可兼容开启 2FA 后一次登录连续请求 `/login` 与 `/login/totp` 的正常行为，同时秒级阻断高并发扫号，且不误限 `/api/v1/auth/status`）；
+     - 对 `location ~ ^/api/v1/auth/login(?:/totp)?$` 启用 `limit_req zone=netops_login burst=5 nodelay;`、`limit_req_status 429;` 与 `error_page 429 =429 @netops_rate_limited;`（`rate=10r/m` + `burst=5` 可兼容开启 2FA 后一次登录连续请求 `/login` 与 `/login/totp` 的正常行为，触发限流时返回标准 JSON `{"code":"RATE_LIMITED","error":"请求过于频繁，请稍后再试"}`，且不误限 `/api/v1/auth/status`）；
      - 在 `location /` 之前对 `/.git`、`/.env`、`.php`/`.asp`/`.sql`、`wp-login.php`、`phpmyadmin`、`actuator` 等常见扫描路径直接 `return 444;`。
 2. **Fail2ban 精确封禁（避坑要点）**：
    - **禁止全站无差别匹配 `401`**：普通接口在 JWT 过期刷新时可能正常返回 `401`，因此 `netops-auth` 仅匹配 `POST /api/v1/auth/login` 与 `POST /api/v1/auth/login/totp` 的 `401`/`429`；`netops-scan` 仅匹配恶意路径触发的 `444`。

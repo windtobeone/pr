@@ -21,7 +21,9 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+const REQUEST_TIMEOUT_MS = 15000;
+
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined),
   };
@@ -29,11 +31,26 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers['Content-Type'] = 'application/json';
   }
 
-  const resp = await fetch(path, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let resp: Response;
+  try {
+    resp = await fetch(path, {
+      ...init,
+      headers,
+      credentials: 'same-origin',
+      signal: controller.signal,
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      'NETWORK_OR_TIMEOUT',
+      '请求超时或连接已被安全策略限制，请检查网络或稍后再试',
+    );
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   const text = await resp.text();
   let data: Record<string, unknown> = {};
@@ -46,10 +63,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!resp.ok) {
+    const code = String(data.code || 'HTTP_ERROR');
+    if (resp.status === 429 || code === 'RATE_LIMITED') {
+      throw new ApiError(429, 'RATE_LIMITED', '请求过于频繁或账号已被临时限制，请稍后再试');
+    }
+    if (resp.status >= 502 && resp.status <= 504 && !data.error) {
+      throw new ApiError(resp.status, 'GATEWAY_UNAVAILABLE', '网关或内网隧道暂不可达，请稍后再试');
+    }
     throw new ApiError(
       resp.status,
-      String(data.code || 'HTTP_ERROR'),
-      String(data.error || resp.statusText || 'Request failed'),
+      code,
+      String(data.error || resp.statusText || '请求失败'),
     );
   }
   return data as T;

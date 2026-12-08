@@ -3,7 +3,13 @@
     <div style="color: var(--text-secondary)">正在连接 NetOps Bastion...</div>
   </div>
 
-  <LoginView v-else-if="!currentUser" :initialized="initialized" @authenticated="onAuthenticated" />
+  <LoginView
+    v-else-if="!currentUser"
+    :initialized="initialized"
+    :bootstrap-error="bootstrapError"
+    @authenticated="onAuthenticated"
+    @retry-bootstrap="bootstrap"
+  />
 
   <div v-else class="app-shell">
     <TopToolbar
@@ -155,6 +161,7 @@ const initialized = ref(true);
 const require2FA = ref(false);
 const currentUser = ref<AuthUser | null>(null);
 const bannerError = ref('');
+const bootstrapError = ref('');
 
 const groups = ref<SessionGroup[]>([]);
 const sessions = ref<DeviceSession[]>([]);
@@ -195,6 +202,7 @@ let tabCounter = 1;
 
 async function bootstrap() {
   loadingAuth.value = true;
+  bootstrapError.value = '';
   try {
     const status = await api.authStatus();
     initialized.value = status.initialized;
@@ -204,7 +212,7 @@ async function bootstrap() {
       await loadInventory();
     }
   } catch (err) {
-    bannerError.value = err instanceof ApiError ? err.message : '无法加载认证状态';
+    bootstrapError.value = err instanceof ApiError ? err.message : '无法加载认证状态，请检查网络或稍后再试';
   } finally {
     loadingAuth.value = false;
   }

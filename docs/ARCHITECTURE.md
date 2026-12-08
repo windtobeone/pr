@@ -378,7 +378,8 @@
    - **标签页右键菜单**: 右键终端标签支持「重连」「复制标签页」「移至下一分屏」「关闭当前」「关闭其他」「关闭全部」；
    - **终端鼠标右键模式**: 在 `Settings` 中可切换「直接粘贴（MobaXterm 默认）」或「应用内深色右键菜单（复制 / 粘贴 / 搜索 / 清屏 / 导出日志 / 重连）」；
    - **搜索条高亮与计数**: 开启 `@xterm/addon-search` 匹配高亮（`decorations`）与 `onDidChangeResults`，实时显示 `当前/总命中数`（如 `2 / 14`）；
-   - **审计转录清洗**: `AuditModal` 查看会话转录时默认剥离 ANSI/VT 控制转义序列与退格符为可读纯文本，并提供「纯文本 / 原始输出流」切换。
+   - **审计转录清洗**: `AuditModal` 查看会话转录时默认剥离 ANSI/VT 控制转义序列与退格符为可读纯文本，并提供「纯文本 / 原始输出流」切换；
+   - **超时兜底与限流提示**: 前端 HTTP 客户端（`api/client.ts`）对普通请求启用 15 秒 `AbortController` 超时控制；触发超时或网络中断（含防火墙静默丢包）时立即结束加载态并提示「请求超时或连接已被安全策略限制，请检查网络或稍后再试」；触发 `429` / `RATE_LIMITED` 时统一提示「请求过于频繁或账号已被临时限制，请稍后再试」。
    - 所有已打开的会话保留在 `openTabs` 列表中，各自持有独立的 `xterm.js` 实例与 WebSocket 连接；**切换标签页或调整分屏模式时不销毁组件（使用 `v-show` / 保持挂载），仅重新计算 `fitAddon.fit()` 并发送 `resize`**。
    - **备注与信息展示**:
      - 标签页标题 Tooltip 显示目标地址与完整 `notes`；
@@ -428,5 +429,5 @@
   - 挂载 `./data:/app/data` 持久化数据库、密钥文件与转录日志。
 - **甲骨文 VPS (`deploy/vps/`)**:
   - **纯净 VPS 模式 (`docker-compose.yml`)**: `frps` 容器开启 TLS 与强 Token 校验（仅在内部 Docker 网络暴露 `18080`）；`caddy` 容器监听 `80/443`，绑定已解析域名自动签发 HTTPS 证书并反代至 `frps:18080`，原生支持 WSS 长连接。
-  - **宿主机既有 Nginx 共存模式 (`docker-compose.nginx.yml`)**: 当 VPS 的 `80/443` 端口已被既有 `Nginx` / 其他服务占用，或存在多网卡策略路由时，仅启动 `frps` 容器（`network_mode: host`，配置 `bindAddr` 与 `proxyBindAddr = "127.0.0.1"`），由宿主机 `Nginx` 挂载站点证书并配置 WebSocket 长连接与真实 IP 透传反代至 `http://127.0.0.1:18080`；可选叠加 Nginx `limit_req` 登录限流、恶意路径阻断（`444`）与 `Fail2ban`（`nftables` 仅封 `80/443`）实现网关层防爆破与防扫描。
+  - **宿主机既有 Nginx 共存模式 (`docker-compose.nginx.yml`)**: 当 VPS 的 `80/443` 端口已被既有 `Nginx` / 其他服务占用，或存在多网卡策略路由时，仅启动 `frps` 容器（`network_mode: host`，配置 `bindAddr` 与 `proxyBindAddr = "127.0.0.1"`），由宿主机 `Nginx` 挂载站点证书并配置 WebSocket 长连接与真实 IP 透传反代至 `http://127.0.0.1:18080`；可选叠加 Nginx `limit_req` 登录限流（含标准化 `429` JSON 响应 `@netops_rate_limited`）、恶意路径阻断（`444`）与 `Fail2ban`（`nftables` 仅封 `80/443`）实现网关层防爆破与防扫描。
 

@@ -17,7 +17,17 @@
         </div>
       </div>
 
-      <div v-if="errorMsg" class="alert-error" style="margin-bottom: 12px">{{ errorMsg }}</div>
+      <div v-if="errorMsg || bootstrapError" class="alert-error" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px">
+        <span>{{ errorMsg || bootstrapError }}</span>
+        <button
+          v-if="bootstrapError && !errorMsg"
+          class="btn btn-sm"
+          type="button"
+          @click="$emit('retry-bootstrap')"
+        >
+          重试
+        </button>
+      </div>
 
       <form
         v-if="!initialized"
@@ -105,10 +115,12 @@ import type { AuthUser } from '../types';
 
 const props = defineProps<{
   initialized: boolean;
+  bootstrapError?: string;
 }>();
 
 const emit = defineEmits<{
   (e: 'authenticated', user: AuthUser): void;
+  (e: 'retry-bootstrap'): void;
 }>();
 
 const username = ref('admin');
