@@ -501,6 +501,34 @@ textarea.input-field {
   margin-top: 1px;
 }
 
+.drop-target-active {
+  background: rgba(59, 130, 246, 0.24) !important;
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+.dragging-item {
+  opacity: 0.48;
+}
+
+.drop-root-zone {
+  margin: 4px 2px 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1.5px dashed var(--border-strong);
+  background: rgba(30, 41, 59, 0.55);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.drop-root-zone.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.22);
+  color: #dbeafe;
+}
+
 /* Terminal Stage & Split Panes */
 .stage-wrapper {
   flex: 1;

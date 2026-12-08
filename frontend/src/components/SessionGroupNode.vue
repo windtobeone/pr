@@ -1,6 +1,19 @@
 <template>
   <div class="tree-group">
-    <div class="tree-group-header" @click="$emit('toggle-group', node.group.id)">
+    <div
+      class="tree-group-header"
+      :class="{
+        'drop-target-active': dragOverGroupId === node.group.id,
+        'dragging-item': dragState?.kind === 'group' && dragState.id === node.group.id,
+      }"
+      draggable="true"
+      @click="$emit('toggle-group', node.group.id)"
+      @dragstart.stop="onDragStartGroup"
+      @dragend="$emit('drag-end')"
+      @dragover="onDragOverGroup"
+      @dragleave="onDragLeaveGroup"
+      @drop.stop="onDropGroup"
+    >
       <div class="tree-group-left">
         <span>{{ isExpanded(node.group.id) ? '▾' : '▸' }}</span>
         <span>📁</span>
@@ -22,6 +35,9 @@
         :node="child"
         :is-expanded="isExpanded"
         :session-tooltip="sessionTooltip"
+        :drag-state="dragState"
+        :drag-over-group-id="dragOverGroupId"
+        :can-drop-on-group="canDropOnGroup"
         @toggle-group="(id) => $emit('toggle-group', id)"
         @new-subgroup="(g) => $emit('new-subgroup', g)"
         @new-session-in-group="(g) => $emit('new-session-in-group', g)"
@@ -31,14 +47,24 @@
         @clone-session="(s) => $emit('clone-session', s)"
         @edit-session="(s) => $emit('edit-session', s)"
         @delete-session="(s) => $emit('delete-session', s)"
+        @drag-start-group="(id) => $emit('drag-start-group', id)"
+        @drag-start-session="(id) => $emit('drag-start-session', id)"
+        @drag-over-group="(id) => $emit('drag-over-group', id)"
+        @drag-leave-group="(id) => $emit('drag-leave-group', id)"
+        @drop-on-group="(id) => $emit('drop-on-group', id)"
+        @drag-end="$emit('drag-end')"
       />
 
       <div
         v-for="sess in node.sessions"
         :key="sess.id"
         class="tree-item"
+        :class="{ 'dragging-item': dragState?.kind === 'session' && dragState.id === sess.id }"
+        draggable="true"
         :title="sessionTooltip(sess)"
         @dblclick="$emit('connect-session', sess)"
+        @dragstart.stop="onDragStartSession($event, sess.id)"
+        @dragend="$emit('drag-end')"
       >
         <div class="tree-item-main">
           <span class="proto-pill" :class="sess.protocol" style="margin-top: 2px">{{ sess.protocol }}</span>
@@ -73,13 +99,21 @@ export interface GroupTreeNode {
   totalCount: number;
 }
 
-defineProps<{
+export interface SidebarDragState {
+  kind: 'group' | 'session';
+  id: number;
+}
+
+const props = defineProps<{
   node: GroupTreeNode;
   isExpanded: (groupId: number) => boolean;
   sessionTooltip: (sess: DeviceSession) => string;
+  dragState: SidebarDragState | null;
+  dragOverGroupId: number | null;
+  canDropOnGroup: (targetGroupId: number) => boolean;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'toggle-group', groupId: number): void;
   (e: 'new-subgroup', group: SessionGroup): void;
   (e: 'new-session-in-group', group: SessionGroup): void;
@@ -89,5 +123,47 @@ defineEmits<{
   (e: 'clone-session', session: DeviceSession): void;
   (e: 'edit-session', session: DeviceSession): void;
   (e: 'delete-session', session: DeviceSession): void;
+  (e: 'drag-start-group', groupId: number): void;
+  (e: 'drag-start-session', sessionId: number): void;
+  (e: 'drag-over-group', groupId: number): void;
+  (e: 'drag-leave-group', groupId: number): void;
+  (e: 'drop-on-group', groupId: number): void;
+  (e: 'drag-end'): void;
 }>();
+
+function onDragStartGroup(e: DragEvent) {
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', `group:${props.node.group.id}`);
+  }
+  emit('drag-start-group', props.node.group.id);
+}
+
+function onDragStartSession(e: DragEvent, sessionId: number) {
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', `session:${sessionId}`);
+  }
+  emit('drag-start-session', sessionId);
+}
+
+function onDragOverGroup(e: DragEvent) {
+  if (!props.canDropOnGroup(props.node.group.id)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  emit('drag-over-group', props.node.group.id);
+}
+
+function onDragLeaveGroup(e: DragEvent) {
+  const cur = e.currentTarget as HTMLElement | null;
+  const rel = e.relatedTarget as Node | null;
+  if (cur && rel && cur.contains(rel)) return;
+  emit('drag-leave-group', props.node.group.id);
+}
+
+function onDropGroup(e: DragEvent) {
+  if (!props.canDropOnGroup(props.node.group.id)) return;
+  e.preventDefault();
+  emit('drop-on-group', props.node.group.id);
+}
 </script>

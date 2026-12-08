@@ -368,5 +368,39 @@ func TestFullWorkflowAuth2FASessionsWSAndAudit(t *testing.T) {
 	if exportResp.Version != 1 || len(exportResp.Sessions) < 2 || len(exportResp.Groups) < 3 {
 		t.Fatalf("unexpected exportResp counts: groups=%d sessions=%d", len(exportResp.Groups), len(exportResp.Sessions))
 	}
+
+	// 9. Move group hierarchy + cycle prevention + move session
+	var parentG, childG db.SessionGroup
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/groups", map[string]any{"name": "ParentMove"}, &parentG); code != http.StatusCreated {
+		t.Fatalf("create parentG code=%d", code)
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/groups", map[string]any{"name": "ChildMove", "parent_id": parentG.ID}, &childG); code != http.StatusCreated {
+		t.Fatalf("create childG code=%d", code)
+	}
+	// Attempting to move parent into its own child must be rejected with 400
+	if code := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/v1/groups/%d/move", ts.URL, parentG.ID), map[string]any{"parent_id": childG.ID}, nil); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on group cycle move, got %d", code)
+	}
+	// Promote childG to root (parent_id: null)
+	if code := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/v1/groups/%d/move", ts.URL, childG.ID), map[string]any{"parent_id": nil}, &childG); code != http.StatusOK {
+		t.Fatalf("promote childG to root code=%d", code)
+	}
+	if childG.ParentID != nil {
+		t.Fatalf("expected nil parent_id after promote, got %v", *childG.ParentID)
+	}
+	// Move session into childG, verify password preserved, then move to ungrouped
+	var movedSess db.DeviceSession
+	if code := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/v1/sessions/%d/move", ts.URL, sess.ID), map[string]any{"group_id": childG.ID}, &movedSess); code != http.StatusOK {
+		t.Fatalf("move session code=%d", code)
+	}
+	if movedSess.GroupID == nil || *movedSess.GroupID != childG.ID || !movedSess.HasPassword {
+		t.Fatalf("unexpected movedSess: %+v", movedSess)
+	}
+	if code := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/v1/sessions/%d/move", ts.URL, sess.ID), map[string]any{"group_id": nil}, &movedSess); code != http.StatusOK {
+		t.Fatalf("move session to ungrouped code=%d", code)
+	}
+	if movedSess.GroupID != nil {
+		t.Fatalf("expected nil group_id after ungrouping")
+	}
 }
 

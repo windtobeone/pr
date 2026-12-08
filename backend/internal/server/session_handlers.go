@@ -78,6 +78,10 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	g, err := s.store.UpdateGroup(id, req.Name, req.ParentID, req.SortOrder)
+	if errors.Is(err, db.ErrGroupCycle) {
+		writeError(w, http.StatusBadRequest, "GROUP_CYCLE", "Cannot move group into itself or its descendant")
+		return
+	}
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "Group not found")
 		return
@@ -87,6 +91,69 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, g)
+}
+
+func (s *Server) handleMoveGroup(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ID", "Invalid group id")
+		return
+	}
+	var req struct {
+		ParentID *int64 `json:"parent_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		return
+	}
+
+	g, err := s.store.MoveGroup(id, req.ParentID)
+	if errors.Is(err, db.ErrGroupCycle) {
+		writeError(w, http.StatusBadRequest, "GROUP_CYCLE", "Cannot move group into itself or its descendant")
+		return
+	}
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Group or target parent not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to move group")
+		return
+	}
+	writeJSON(w, http.StatusOK, g)
+}
+
+func (s *Server) handleMoveSession(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ID", "Invalid session id")
+		return
+	}
+	var req struct {
+		GroupID *int64 `json:"group_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		return
+	}
+
+	if req.GroupID != nil {
+		if _, err := s.store.GetGroup(*req.GroupID); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_GROUP", "Target group does not exist")
+			return
+		}
+	}
+
+	sess, err := s.store.MoveSession(id, req.GroupID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Session not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to move session")
+		return
+	}
+	writeJSON(w, http.StatusOK, sess)
 }
 
 func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {

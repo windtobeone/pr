@@ -44,10 +44,12 @@
         @new-group="handleNewGroup"
         @edit-group="handleEditGroup"
         @delete-group="handleDeleteGroup"
+        @move-group="handleMoveGroup"
         @new-session="openNewSessionModal"
         @clone-session="openCloneSessionModal"
         @edit-session="openEditSessionModal"
         @delete-session="handleDeleteSession"
+        @move-session="handleMoveSession"
         @connect-session="connectSavedSession"
         @open-import-export="showImportExport = true"
       />
@@ -356,6 +358,26 @@ function handleDeleteSession(sess: DeviceSession) {
       }
     },
   };
+}
+
+async function handleMoveGroup(groupId: number, parentId: number | null) {
+  bannerError.value = '';
+  try {
+    await api.moveGroup(groupId, parentId);
+    await loadInventory();
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '移动分组层级失败';
+  }
+}
+
+async function handleMoveSession(sessionId: number, groupId: number | null) {
+  bannerError.value = '';
+  try {
+    await api.moveSession(sessionId, groupId);
+    await loadInventory();
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '移动设备分组失败';
+  }
 }
 
 async function onDialogConfirm(val: string) {

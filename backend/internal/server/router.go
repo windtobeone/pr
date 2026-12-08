@@ -72,6 +72,7 @@ func New(cfg *config.Config, store *db.Store) (*Server, error) {
 	mux.Handle("GET /api/v1/groups", s.requireAuth(http.HandlerFunc(s.handleListGroups)))
 	mux.Handle("POST /api/v1/groups", s.requireAuth(http.HandlerFunc(s.handleCreateGroup)))
 	mux.Handle("PUT /api/v1/groups/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateGroup)))
+	mux.Handle("PATCH /api/v1/groups/{id}/move", s.requireAuth(http.HandlerFunc(s.handleMoveGroup)))
 	mux.Handle("DELETE /api/v1/groups/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteGroup)))
 
 	mux.Handle("GET /api/v1/sessions", s.requireAuth(http.HandlerFunc(s.handleListSessions)))
@@ -79,6 +80,7 @@ func New(cfg *config.Config, store *db.Store) (*Server, error) {
 	mux.Handle("GET /api/v1/sessions/export", s.requireAuth(http.HandlerFunc(s.handleExportSessions)))
 	mux.Handle("POST /api/v1/sessions/import", s.requireAuth(http.HandlerFunc(s.handleImportSessions)))
 	mux.Handle("PUT /api/v1/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateSession)))
+	mux.Handle("PATCH /api/v1/sessions/{id}/move", s.requireAuth(http.HandlerFunc(s.handleMoveSession)))
 	mux.Handle("DELETE /api/v1/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteSession)))
 
 	mux.Handle("GET /api/v1/commands", s.requireAuth(http.HandlerFunc(s.handleListCommands)))

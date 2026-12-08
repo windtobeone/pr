@@ -6,7 +6,10 @@ import (
 	"time"
 )
 
-var ErrNotFound = errors.New("record not found")
+var (
+	ErrNotFound   = errors.New("record not found")
+	ErrGroupCycle = errors.New("group hierarchy cycle detected")
+)
 
 // User represents an operator account.
 type User struct {
@@ -218,8 +221,11 @@ func (s *Store) CreateGroup(name string, parentID *int64, sortOrder int) (*Sessi
 	return s.GetGroup(id)
 }
 
-// UpdateGroup updates a session group.
+// UpdateGroup updates a session group after verifying parent hierarchy has no cycles.
 func (s *Store) UpdateGroup(id int64, name string, parentID *int64, sortOrder int) (*SessionGroup, error) {
+	if err := s.checkGroupParentValid(id, parentID); err != nil {
+		return nil, err
+	}
 	res, err := s.DB.Exec(
 		`UPDATE session_groups SET name = ?, parent_id = ?, sort_order = ? WHERE id = ?`,
 		name, nullableInt64(parentID), sortOrder, id,
@@ -232,6 +238,68 @@ func (s *Store) UpdateGroup(id int64, name string, parentID *int64, sortOrder in
 		return nil, ErrNotFound
 	}
 	return s.GetGroup(id)
+}
+
+// MoveGroup changes a group's parent_id while rejecting self-parenting or ancestor cycles.
+func (s *Store) MoveGroup(id int64, parentID *int64) (*SessionGroup, error) {
+	if _, err := s.GetGroup(id); err != nil {
+		return nil, err
+	}
+	if err := s.checkGroupParentValid(id, parentID); err != nil {
+		return nil, err
+	}
+	if _, err := s.DB.Exec(`UPDATE session_groups SET parent_id = ? WHERE id = ?`, nullableInt64(parentID), id); err != nil {
+		return nil, err
+	}
+	return s.GetGroup(id)
+}
+
+func (s *Store) checkGroupParentValid(id int64, parentID *int64) error {
+	if parentID == nil {
+		return nil
+	}
+	cur := *parentID
+	seen := make(map[int64]struct{})
+	for {
+		if cur == id {
+			return ErrGroupCycle
+		}
+		if _, ok := seen[cur]; ok {
+			return ErrGroupCycle
+		}
+		seen[cur] = struct{}{}
+
+		var next sql.NullInt64
+		err := s.DB.QueryRow(`SELECT parent_id FROM session_groups WHERE id = ?`, cur).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !next.Valid {
+			return nil
+		}
+		cur = next.Int64
+	}
+}
+
+// MoveSession updates only the group_id of an existing device session.
+func (s *Store) MoveSession(id int64, groupID *int64) (*DeviceSession, error) {
+	if groupID != nil {
+		if _, err := s.GetGroup(*groupID); err != nil {
+			return nil, err
+		}
+	}
+	res, err := s.DB.Exec(`UPDATE device_sessions SET group_id = ?, updated_at = ? WHERE id = ?`, nullableInt64(groupID), time.Now().UTC(), id)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetSession(id)
 }
 
 // DeleteGroup removes a session group; child sessions become ungrouped via ON DELETE SET NULL.

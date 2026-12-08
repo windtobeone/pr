@@ -24,12 +24,26 @@
       </div>
 
       <div class="sidebar-tree">
+        <div
+          v-if="showRootDropZone"
+          class="drop-root-zone"
+          :class="{ active: dragOverRoot }"
+          @dragover.prevent="dragOverRoot = true"
+          @dragleave="dragOverRoot = false"
+          @drop.prevent="onDropRoot"
+        >
+          {{ dragState?.kind === 'group' ? '📥 释放到此处设为「顶级分组」' : '📥 释放到此处移至「未分组会话」' }}
+        </div>
+
         <SessionGroupNode
           v-for="node in rootGroupNodes"
           :key="node.group.id"
           :node="node"
           :is-expanded="isExpanded"
           :session-tooltip="sessionTooltip"
+          :drag-state="dragState"
+          :drag-over-group-id="dragOverGroupId"
+          :can-drop-on-group="canDropOnGroup"
           @toggle-group="toggleGroup"
           @new-subgroup="(g) => $emit('new-group', g.id)"
           @new-session-in-group="(g) => $emit('new-session', g.id)"
@@ -39,10 +53,23 @@
           @clone-session="(s) => $emit('clone-session', s)"
           @edit-session="(s) => $emit('edit-session', s)"
           @delete-session="(s) => $emit('delete-session', s)"
+          @drag-start-group="(id) => startDrag('group', id)"
+          @drag-start-session="(id) => startDrag('session', id)"
+          @drag-over-group="(id) => (dragOverGroupId = id)"
+          @drag-leave-group="onDragLeaveGroup"
+          @drop-on-group="onDropOnGroup"
+          @drag-end="clearDrag"
         />
 
-        <div v-if="ungroupedSessions.length > 0" class="tree-group">
-          <div class="tree-group-header" @click="ungroupedExpanded = !ungroupedExpanded">
+        <div v-if="ungroupedSessions.length > 0 || dragState?.kind === 'session'" class="tree-group">
+          <div
+            class="tree-group-header"
+            :class="{ 'drop-target-active': dragOverUngrouped }"
+            @click="ungroupedExpanded = !ungroupedExpanded"
+            @dragover="onDragOverUngrouped"
+            @dragleave="dragOverUngrouped = false"
+            @drop.prevent="onDropUngrouped"
+          >
             <div class="tree-group-left">
               <span>{{ ungroupedExpanded ? '▾' : '▸' }}</span>
               <span>🗂️</span>
@@ -55,8 +82,12 @@
               v-for="sess in ungroupedSessions"
               :key="sess.id"
               class="tree-item"
+              :class="{ 'dragging-item': dragState?.kind === 'session' && dragState.id === sess.id }"
+              draggable="true"
               :title="sessionTooltip(sess)"
               @dblclick="$emit('connect-session', sess)"
+              @dragstart.stop="onDragStartUngroupedSession($event, sess.id)"
+              @dragend="clearDrag"
             >
               <div class="tree-item-main">
                 <span class="proto-pill" :class="sess.protocol" style="margin-top: 2px">{{ sess.protocol }}</span>
@@ -95,7 +126,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
-import SessionGroupNode, { type GroupTreeNode } from './SessionGroupNode.vue';
+import SessionGroupNode, { type GroupTreeNode, type SidebarDragState } from './SessionGroupNode.vue';
 import type { DeviceSession, SessionGroup } from '../types';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, terminalPrefs } from '../utils/terminalPrefs';
 
@@ -104,14 +135,16 @@ const props = defineProps<{
   sessions: DeviceSession[];
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'new-group', parentId: number | null): void;
   (e: 'edit-group', group: SessionGroup): void;
   (e: 'delete-group', group: SessionGroup): void;
+  (e: 'move-group', groupId: number, parentId: number | null): void;
   (e: 'new-session', groupId: number | null): void;
   (e: 'clone-session', session: DeviceSession): void;
   (e: 'edit-session', session: DeviceSession): void;
   (e: 'delete-session', session: DeviceSession): void;
+  (e: 'move-session', sessionId: number, groupId: number | null): void;
   (e: 'connect-session', session: DeviceSession): void;
   (e: 'open-import-export'): void;
 }>();
@@ -120,6 +153,113 @@ const collapsed = ref(false);
 const filterText = ref('');
 const ungroupedExpanded = ref(true);
 const collapsedGroupIds = reactive(new Set<number>());
+
+const dragState = ref<SidebarDragState | null>(null);
+const dragOverGroupId = ref<number | null>(null);
+const dragOverUngrouped = ref(false);
+const dragOverRoot = ref(false);
+
+const showRootDropZone = computed(() => {
+  if (!dragState.value) return false;
+  if (dragState.value.kind === 'group') {
+    const g = props.groups.find((x) => x.id === dragState.value?.id);
+    return Boolean(g && g.parent_id !== null);
+  }
+  const s = props.sessions.find((x) => x.id === dragState.value?.id);
+  return Boolean(s && s.group_id !== null);
+});
+
+function startDrag(kind: 'group' | 'session', id: number) {
+  dragState.value = { kind, id };
+}
+
+function onDragStartUngroupedSession(e: DragEvent, sessionId: number) {
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', `session:${sessionId}`);
+  }
+  startDrag('session', sessionId);
+}
+
+function clearDrag() {
+  dragState.value = null;
+  dragOverGroupId.value = null;
+  dragOverUngrouped.value = false;
+  dragOverRoot.value = false;
+}
+
+function canDropOnGroup(targetGroupId: number): boolean {
+  const ds = dragState.value;
+  if (!ds) return false;
+  if (ds.kind === 'session') {
+    const s = props.sessions.find((x) => x.id === ds.id);
+    return Boolean(s && s.group_id !== targetGroupId);
+  }
+  if (ds.id === targetGroupId) return false;
+
+  const draggedGroup = props.groups.find((g) => g.id === ds.id);
+  if (!draggedGroup || draggedGroup.parent_id === targetGroupId) return false;
+
+  // Prevent moving a group into any of its descendants
+  const parentMap = new Map<number, number | null>();
+  for (const g of props.groups) parentMap.set(g.id, g.parent_id);
+  let cur: number | null = targetGroupId;
+  const seen = new Set<number>();
+  while (cur !== null) {
+    if (cur === ds.id) return false;
+    if (seen.has(cur)) return false;
+    seen.add(cur);
+    cur = parentMap.get(cur) ?? null;
+  }
+  return true;
+}
+
+function onDragLeaveGroup(groupId: number) {
+  if (dragOverGroupId.value === groupId) {
+    dragOverGroupId.value = null;
+  }
+}
+
+function onDropOnGroup(targetGroupId: number) {
+  const ds = dragState.value;
+  clearDrag();
+  if (!ds) return;
+  collapsedGroupIds.delete(targetGroupId);
+  if (ds.kind === 'session') {
+    emit('move-session', ds.id, targetGroupId);
+  } else {
+    emit('move-group', ds.id, targetGroupId);
+  }
+}
+
+function onDragOverUngrouped(e: DragEvent) {
+  const ds = dragState.value;
+  if (!ds || ds.kind !== 'session') return;
+  const s = props.sessions.find((x) => x.id === ds.id);
+  if (!s || s.group_id === null) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  dragOverUngrouped.value = true;
+}
+
+function onDropUngrouped() {
+  const ds = dragState.value;
+  clearDrag();
+  if (ds && ds.kind === 'session') {
+    emit('move-session', ds.id, null);
+  }
+}
+
+function onDropRoot() {
+  const ds = dragState.value;
+  clearDrag();
+  if (!ds) return;
+  if (ds.kind === 'group') {
+    emit('move-group', ds.id, null);
+  } else {
+    emit('move-session', ds.id, null);
+  }
+}
 
 function isExpanded(groupId: number): boolean {
   if (filterText.value.trim()) return true;

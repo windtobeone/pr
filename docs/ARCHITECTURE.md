@@ -266,10 +266,12 @@
 | `GET` | `/api/v1/groups` | 获取全部会话分组列表 `{ "groups": SessionGroup[] }` |
 | `POST` | `/api/v1/groups` | 创建分组 `{ "name": string, "parent_id"?: number \| null, "sort_order"?: number }` |
 | `PUT` | `/api/v1/groups/{id}` | 更新分组 `{ "name": string, "parent_id"?: number \| null, "sort_order"?: number }` |
+| `PATCH` | `/api/v1/groups/{id}/move` | 移动分组层级 `{ "parent_id": number \| null }`（后端校验并拦截父移入子导致的环路） |
 | `DELETE` | `/api/v1/groups/{id}` | 删除分组（组内设备的 `group_id` 置空） |
 | `GET` | `/api/v1/sessions` | 获取设备会话列表 `{ "sessions": DeviceSession[] }`（不含敏感明文） |
 | `POST` | `/api/v1/sessions` | 新建设备会话 |
 | `PUT` | `/api/v1/sessions/{id}` | 更新设备会话（`password`/`private_key`/`passphrase` 留空或省略表示保留原密文；传 `"__CLEAR__"` 或布尔标记 `clear_password` 可清空） |
+| `PATCH` | `/api/v1/sessions/{id}/move` | 移动设备所属分组 `{ "group_id": number \| null }`（不改动设备凭证与连接参数） |
 | `DELETE` | `/api/v1/sessions/{id}` | 删除设备会话 |
 | `GET` | `/api/v1/sessions/export` | 导出全部分组与设备清单（严格脱敏，不包含任何密码或私钥） |
 | `POST` | `/api/v1/sessions/import` | 批量导入设备会话 `{ "items": ImportSessionItem[] }`；按 `group_path`（`/` 分隔）自动创建多级分组，加密存储附带密码并记录一条 `session_import` 审计 |
@@ -371,6 +373,7 @@
    - 支持右侧边缘拖拽调宽（`200px ~ 520px`，持久化至 `localStorage`）；
    - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组、新建会话与批量导入/导出按钮；
    - 基于 `parent_id` 递归渲染**多级嵌套分组折叠树**，支持在任意分组下新建子分组或直接在该分组下新建设备；
+   - **拖拽调整层级**: 支持原生 HTML5 拖拽设备至任意分组/未分组区，以及拖拽分组至其他非子孙分组或顶级放置区修改归属层级（自动防环路校验与目标高亮）；
    - 设备节点支持双击连接、编辑、**一键克隆/复制设备**与删除；悬停操作按钮浮动覆盖以免挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip。
 3. **TerminalStage & TerminalPane & QuickCommandsBar（右侧多标签 + 分屏 + MultiExec + 快捷命令）**:
    - **一键重连与导出屏幕日志**: 终端信息条及右键菜单提供「🔄 重连」（保留当前 `xterm` 缓冲、申请新票据原位重连）与「💾 导出屏幕日志」（导出当前终端缓冲区为 `.log` 文本下载）；

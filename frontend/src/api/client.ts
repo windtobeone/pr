@@ -150,6 +150,12 @@ export const api = {
   deleteGroup(id: number): Promise<{ status: string }> {
     return request(`/api/v1/groups/${id}`, { method: 'DELETE' });
   },
+  moveGroup(id: number, parent_id: number | null): Promise<SessionGroup> {
+    return request(`/api/v1/groups/${id}/move`, {
+      method: 'PATCH',
+      body: JSON.stringify({ parent_id }),
+    });
+  },
 
   listSessions(): Promise<{ sessions: DeviceSession[] }> {
     return request('/api/v1/sessions');
@@ -168,6 +174,12 @@ export const api = {
   },
   deleteSession(id: number): Promise<{ status: string }> {
     return request(`/api/v1/sessions/${id}`, { method: 'DELETE' });
+  },
+  moveSession(id: number, group_id: number | null): Promise<DeviceSession> {
+    return request(`/api/v1/sessions/${id}/move`, {
+      method: 'PATCH',
+      body: JSON.stringify({ group_id }),
+    });
   },
   exportSessions(): Promise<{
     version: number;
