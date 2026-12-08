@@ -10,26 +10,41 @@
 
 | 节点 | 运行容器 | 监听/放行端口 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **甲骨文 VPS** | `netops-frps` + `netops-caddy` | 公网入站 `TCP 80, 443, 7000` | `80/443` 用于 Let's Encrypt 证书与公网 HTTPS/WSS 访问；`7000` 用于接收内网 `frpc` TLS 隧道（`18080` 仅在 Docker 内部网络对 Caddy 可见，不暴露公网） |
+| **甲骨文 VPS** | `netops-frps` + `netops-caddy`（或宿主机既有 `Nginx`） | 公网入站 `TCP 80, 443, 7000` | `80/443` 用于证书签发与公网 HTTPS/WSS 访问；`7000` 用于接收内网 `frpc` TLS 隧道（`18080` 仅对内部反代可见，不暴露公网） |
 | **公司内网主机** | `netops-web` + `netops-frpc` | `127.0.0.1:8080`（给 `frpc`）<br>`0.0.0.0:9443`（内网直连 HTTPS） | 采用 `network_mode: host`，共享宿主机内网路由与 DNS，避免 Docker 默认网段与企业内网冲突（端口 `9443` 亦可按需调整以避开宿主机既有端口） |
 
 ---
 
 ## 二、 甲骨文 VPS 端部署
 
-### 1. 域名解析与防火墙放行
+### 1. 环境预检、域名解析与防火墙放行
 
-1. **DNS 解析**：在域名服务商处添加 `A` 记录，将域名（如 `bastion.example.com`）解析到甲骨文 VPS 公网 IP。
-2. **OCI 安全列表（Security List）**：在甲骨文控制台对应 VCN 子网的 Ingress Rules 中放行：
+1. **端口与多网卡预检（决定采用 Caddy 还是复用宿主机 Nginx）**：
+   ```bash
+   # 检查 80 / 443 / 7000 是否已被宿主机其他服务（如 Nginx、xray 等）占用
+   ss -tlnp | grep -E ':(80|443|7000)\b'
+
+   # 若 VPS 挂载了多张网卡 / 多个公网 IP，检查网卡内网 IP 与策略路由规则
+   ip -4 -o addr show
+   ip rule show
+   ```
+   - 若 `80/443` **均空闲**：使用 **2.2 模式一（`frps` + `Caddy`）**。
+   - 若 `80/443` **已被宿主机既有 Nginx（或其他站点/代理）占用**：切勿强行用 Caddy 抢占 `80/443`，请使用 **2.3 模式二（宿主机 Nginx 共存模式）**，与现有业务零冲突共存。
+2. **DNS 解析**：在域名服务商处添加 `A` 记录，将域名（如 `bastion.example.com`）解析到甲骨文 VPS 目标网卡对应的公网 IP，并用 `getent hosts <你的域名>` 确认生效。
+3. **OCI 安全列表（Security List）**：在甲骨文控制台对应 VCN 子网的 Ingress Rules 中放行：
    - `TCP 80`（来源 `0.0.0.0/0`，ACME HTTP-01 证书校验）
    - `TCP 443`（来源 `0.0.0.0/0`，公网 HTTPS / WSS 访问）
    - `TCP 7000`（来源 `0.0.0.0/0`；公司主机经 NAT 公网地址池出网 IP 会变化，勿绑死单个来源 IP）
-3. **VPS 操作系统防火墙**（Oracle Linux / Ubuntu 常见默认拦截）：
+4. **VPS 操作系统防火墙**（Oracle Linux / Ubuntu 常见默认拦截）：
    ```bash
-   # 若使用 ufw：
+   # 若使用单网卡默认 ufw：
    sudo ufw allow 80/tcp
    sudo ufw allow 443/tcp
    sudo ufw allow 7000/tcp
+   sudo ufw reload
+
+   # 若为多网卡精细化 ufw 规则（如副网卡 enp1s0 绑定内网 IP 10.0.1.146）：
+   sudo ufw allow in on enp1s0 to 10.0.1.146 port 7000 proto tcp comment 'NetOps frps TLS tunnel'
    sudo ufw reload
 
    # 若使用原生 iptables（OCI Ubuntu 默认镜像常见带有前置 REJECT 规则）：
@@ -37,15 +52,15 @@
    # 确认未在放行或 Docker 规则之前 REJECT 80/443/7000
    ```
 
-### 2. 配置并启动 VPS 编排
+### 2. 模式一：纯净 VPS 编排（`frps` + `Caddy` 自动证书）
 
-参考仓库模板：[deploy/vps/docker-compose.yml](../deploy/vps/docker-compose.yml)、[deploy/vps/frps.toml.example](../deploy/vps/frps.toml.example)、[deploy/vps/Caddyfile.example](../deploy/vps/Caddyfile.example)。
+适用于 `80/443` 完全空闲的独立 VPS。参考仓库模板：[deploy/vps/docker-compose.yml](../deploy/vps/docker-compose.yml)、[deploy/vps/frps.toml.example](../deploy/vps/frps.toml.example)、[deploy/vps/Caddyfile.example](../deploy/vps/Caddyfile.example)。
 
 1. 生成强随机 `frp` 认证 Token（内网 `frpc.toml` 需保持一致）：
    ```bash
    openssl rand -hex 24
    ```
-2. 在 VPS 部署目录（如 `/opt/netops-vps`）准备好 `docker-compose.yml`、`frps.toml` 与 `Caddyfile`：
+2. 在 VPS 部署目录（如 `/opt/netops-vps` 或 `deploy/vps/`）准备好 `docker-compose.yml`、`frps.toml` 与 `Caddyfile`：
    - `frps.toml`：
      ```toml
      bindPort = 7000
@@ -79,6 +94,54 @@
    ```bash
    docker compose up -d
    docker compose logs -f caddy frps
+   ```
+
+### 3. 模式二：宿主机既有 Nginx 共存模式（含多网卡策略路由场景）
+
+适用于以下场景：
+- 宿主机 `80/443` 已被现有 Nginx（承载其他站点）或其他代理服务（如 `xray` 等）占用；
+- 或 VPS 挂载了多张网卡 / 多个公网 IP 并配置了源地址策略路由（如 `ip rule` 中存在 `from <副网卡内网IP> lookup <table>`）。
+
+> **多网卡关键避坑说明**：
+> 若 `frps` 运行在默认 Docker bridge 网络并通过端口映射监听副网卡（如 `10.0.1.146:7000`），当外部 `frpc` 连入时，容器回包源地址在路由阶段仍为容器内网 `172.x.x.x`，无法命中 `from <副网卡IP> lookup <table>` 的策略路由表，回包可能误走主网卡默认网关并被 OCI VNIC 丢弃。
+> 因此共存模式采用 [deploy/vps/docker-compose.nginx.yml](../deploy/vps/docker-compose.nginx.yml) 中的 `network_mode: host`，并在 `frps.toml` 中显式配置 `bindAddr`（绑定目标网卡 IP）与 `proxyBindAddr = "127.0.0.1"`（仅对本机回环暴露 `18080`，防止公网绕过 Nginx TLS 直连）。同时该模式下 `ufw` / `iptables INPUT` 规则可直接生效。
+
+参考仓库模板：[deploy/vps/docker-compose.nginx.yml](../deploy/vps/docker-compose.nginx.yml)、[deploy/vps/frps.nginx.toml.example](../deploy/vps/frps.nginx.toml.example)、[deploy/vps/nginx-netops.conf.example](../deploy/vps/nginx-netops.conf.example)。
+
+1. 生成强随机 `frp` Token 并创建 `deploy/vps/frps.toml`：
+   ```bash
+   cd /root/pr/deploy/vps
+   cp frps.nginx.toml.example frps.toml
+   chmod 600 frps.toml
+   openssl rand -hex 24
+   ```
+   编辑 `frps.toml`：
+   - `bindAddr`：单网卡填 `"0.0.0.0"`；多网卡/多公网 IP 填域名所在网卡的内网 IP（例如 `"10.0.1.146"`）。
+   - `proxyBindAddr = "127.0.0.1"`（必须保留，确保 `18080` 仅限本机 Nginx 访问）。
+   - `auth.token`：填入上面生成的强随机 Token。
+2. 仅启动 `frps` 容器：
+   ```bash
+   docker compose -f docker-compose.nginx.yml up -d
+   docker compose -f docker-compose.nginx.yml ps
+   ss -tlnp | grep -E ':(7000|18080)\b'
+   ```
+   确认 `7000` 已监听在目标地址，且内网 `frpc` 未上线前 `18080` 暂未监听（`frpc` 成功建立代理后 `frps` 会自动监听 `127.0.0.1:18080`）。
+3. 配置宿主机 Nginx 站点与 HTTPS 证书：
+   - 若全局 `/etc/nginx/nginx.conf` 或 `/etc/nginx/conf.d/*.conf` 尚未包含 `map $http_upgrade $connection_upgrade`，请先创建 `/etc/nginx/conf.d/websocket.conf`：
+     ```nginx
+     map $http_upgrade $connection_upgrade {
+         default upgrade;
+         ''      close;
+     }
+     ```
+   - 基于 [deploy/vps/nginx-netops.conf.example](../deploy/vps/nginx-netops.conf.example) 创建站点配置 `/etc/nginx/sites-available/netops-bastion` 并软链至 `/etc/nginx/sites-enabled/`：
+     - 多网卡机器需将 `listen 80;` / `listen 443 ssl http2;` 改为对应网卡内网 IP（如 `listen 10.0.1.146:80;` 与 `listen 10.0.1.146:443 ssl http2;`），避免与另一张网卡上的服务冲突；
+     - 证书路径：若已有覆盖该域名的通配符证书（如 `/root/cert/example.com/fullchain.pem`）可直接复用；若为独立新域名，可先仅开启 80 端口 `/.well-known/acme-challenge/` 后使用 `certbot` / `acme.sh` 签发；
+     - 必须保留 `proxy_http_version 1.1`、`Upgrade` / `Connection $connection_upgrade`、`proxy_buffering off` 及 `proxy_read_timeout 86400s` / `proxy_send_timeout 86400s`，防止 SSH/Telnet WebSocket 终端在空闲 60 秒后被 Nginx 断开；
+     - 必须保留 `X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`，确保后端正确识别 `HTTPS`（自动启用 `Secure` Cookie）与记录审计真实公网来源 IP。
+4. 校验并平滑重载 Nginx：
+   ```bash
+   sudo nginx -t && sudo systemctl reload nginx
    ```
 
 ---
@@ -176,7 +239,7 @@ docker compose up -d --no-build
    ```
 2. **双路径访问验证**：
    - **公司内网直连**：访问 `https://<内网主机IP>:9443`（首次信任自签证书后即可使用加密 WSS 与右键粘贴）。
-   - **家里 / 公网访问**：访问 `https://bastion.example.com`（由 Caddy 自动签发可信 HTTPS 证书）。
+   - **家里 / 公网访问**：访问 `https://bastion.example.com`（由 Caddy 自动签发或宿主机 Nginx 挂载的可信 HTTPS 证书；在公司内网 `frpc` 尚未接入前，Nginx 反代无上游会返回 `502 Bad Gateway` 属预期，待 `frpc` 上线即自动恢复正常）。
 3. **安全与业务闭环检查**：
    - 进入 **Settings** 绑定 TOTP 双因素认证并退出重登验证；
    - 测试连接内网 SSH 与 Telnet 设备，确认终端自适应大小、常用命令下发及 **Audit** 中的来源 IP（应记录真实公网来源 IP）与纯文本转录内容正确无误。

@@ -1,0 +1,12 @@
+# 宿主机已有 Nginx（80/443 已占用）或多网卡策略路由 VPS 的推荐编排：
+# 仅运行 frps 容器，并通过 host 网络模式由 frps.toml 的 bindAddr / proxyBindAddr 精确控制监听地址，
+# 避免 Docker bridge NAT 在双网卡策略路由场景下产生回包路径错位，同时确保 18080 仅限本机回环访问。
+services:
+  frps:
+    image: fatedier/frps:v0.61.1
+    container_name: netops-frps
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    command: ["-c", "/etc/frp/frps.toml"]

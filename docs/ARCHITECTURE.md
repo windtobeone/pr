@@ -1,7 +1,7 @@
 # NetOps Bastion — 系统架构与开发规范文档
 
 > **文档状态**: 规范基线 v1.0（文档先行，前后端及部署配置必须与本文档 100% 保持同步）  
-> **目标场景**: 公司内网 Linux 主机容器化部署 WebSSH / WebTelnet 运维平台，通过 `frpc`（TLS 反向隧道）穿透至具备域名的甲骨文 VPS（`frps` + `Caddy` HTTPS/WSS 反代），实现从家庭浏览器安全管理公司内网 SSH / Telnet 网络设备。
+> **目标场景**: 公司内网 Linux 主机容器化部署 WebSSH / WebTelnet 运维平台，通过 `frpc`（TLS 反向隧道）穿透至具备域名的甲骨文 VPS（`frps` + `Caddy` 或宿主机现有 `Nginx` HTTPS/WSS 反代），实现从家庭浏览器安全管理公司内网 SSH / Telnet 网络设备。
 
 ---
 
@@ -11,10 +11,10 @@
 [家庭浏览器]
     │  HTTPS + WSS (TCP 443, Let's Encrypt TLS)
     ▼
-[甲骨文 VPS: Caddy 容器]
-    │  HTTP/WS 反代 -> 127.0.0.1:18080
+[甲骨文 VPS: Caddy 容器 / 或宿主机既有 Nginx]
+    │  HTTP/WS 反代 -> 127.0.0.1:18080 (或 frps:18080)
     ▼
-[甲骨文 VPS: frps 容器]  (仅将后端映射端口绑定到 127.0.0.1)
+[甲骨文 VPS: frps 容器]  (仅将后端映射端口绑定到 127.0.0.1 / Docker 内网)
     ▲  TLS 加密反向隧道 + 心跳保活 (适配公司 NAT 地址池出网)
     │
 [公司内网 Linux 主机: frpc 容器]
@@ -119,8 +119,11 @@
 │   │   └── .env.example
 │   └── vps/
 │       ├── docker-compose.yml
+│       ├── docker-compose.nginx.yml
 │       ├── frps.toml.example
-│       └── Caddyfile.example
+│       ├── frps.nginx.toml.example
+│       ├── Caddyfile.example
+│       └── nginx-netops.conf.example
 ├── Dockerfile
 ├── .dockerignore
 ├── .gitignore
@@ -418,7 +421,7 @@
 - **公司内网 Linux 主机 (`deploy/intranet/docker-compose.yml`)**:
   - `netops-web` 与 `frpc` 推荐使用 `network_mode: host`，确保与宿主机拥有完全一致的公司内网设备路由与 DNS 解析能力，避免 Docker 默认 `172.17.0.0/16` 网段与企业内网冲突；`netops-web` 默认仅监听 `127.0.0.1:8080`。
   - 挂载 `./data:/app/data` 持久化数据库、密钥文件与转录日志。
-- **甲骨文 VPS (`deploy/vps/docker-compose.yml`)**:
-  - `frps` 容器开启 TLS 与强 Token 校验，映射端口仅绑定 `127.0.0.1:18080`。
-  - `caddy` 容器监听 `80/443`，绑定已备案/已解析域名自动签发 HTTPS 证书并反代至 `127.0.0.1:18080`，原生支持 WSS 长连接。
+- **甲骨文 VPS (`deploy/vps/`)**:
+  - **纯净 VPS 模式 (`docker-compose.yml`)**: `frps` 容器开启 TLS 与强 Token 校验（仅在内部 Docker 网络暴露 `18080`）；`caddy` 容器监听 `80/443`，绑定已解析域名自动签发 HTTPS 证书并反代至 `frps:18080`，原生支持 WSS 长连接。
+  - **宿主机既有 Nginx 共存模式 (`docker-compose.nginx.yml`)**: 当 VPS 的 `80/443` 端口已被既有 `Nginx` / 其他服务占用，或存在多网卡策略路由时，仅启动 `frps` 容器（`network_mode: host`，配置 `bindAddr` 与 `proxyBindAddr = "127.0.0.1"`），由宿主机 `Nginx` 挂载站点证书并配置 WebSocket 长连接与真实 IP 透传反代至 `http://127.0.0.1:18080`。
 
