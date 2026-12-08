@@ -1,0 +1,5 @@
+# 复制为 /etc/fail2ban/filter.d/netops-auth.conf
+# 仅匹配登录与 2FA 验证接口返回的 401 / 429，避免普通会话过期触发的业务 API 401 误封正常用户
+[Definition]
+failregex = ^<HOST> \S+ \S+ \[.*?\] "POST /api/v1/auth/login(?:/totp)?(?:\?[^"]*)? HTTP/[^"]+" (?:401|429) \d+
+ignoreregex =

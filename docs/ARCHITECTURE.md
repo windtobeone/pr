@@ -124,7 +124,10 @@
 │       ├── frps.toml.example
 │       ├── frps.nginx.toml.example
 │       ├── Caddyfile.example
-│       └── nginx-netops.conf.example
+│       ├── nginx-netops.conf.example
+│       ├── fail2ban-netops-auth.filter.example
+│       ├── fail2ban-netops-scan.filter.example
+│       └── fail2ban-netops.jail.example
 ├── Dockerfile
 ├── .dockerignore
 ├── .gitignore
@@ -425,5 +428,5 @@
   - 挂载 `./data:/app/data` 持久化数据库、密钥文件与转录日志。
 - **甲骨文 VPS (`deploy/vps/`)**:
   - **纯净 VPS 模式 (`docker-compose.yml`)**: `frps` 容器开启 TLS 与强 Token 校验（仅在内部 Docker 网络暴露 `18080`）；`caddy` 容器监听 `80/443`，绑定已解析域名自动签发 HTTPS 证书并反代至 `frps:18080`，原生支持 WSS 长连接。
-  - **宿主机既有 Nginx 共存模式 (`docker-compose.nginx.yml`)**: 当 VPS 的 `80/443` 端口已被既有 `Nginx` / 其他服务占用，或存在多网卡策略路由时，仅启动 `frps` 容器（`network_mode: host`，配置 `bindAddr` 与 `proxyBindAddr = "127.0.0.1"`），由宿主机 `Nginx` 挂载站点证书并配置 WebSocket 长连接与真实 IP 透传反代至 `http://127.0.0.1:18080`。
+  - **宿主机既有 Nginx 共存模式 (`docker-compose.nginx.yml`)**: 当 VPS 的 `80/443` 端口已被既有 `Nginx` / 其他服务占用，或存在多网卡策略路由时，仅启动 `frps` 容器（`network_mode: host`，配置 `bindAddr` 与 `proxyBindAddr = "127.0.0.1"`），由宿主机 `Nginx` 挂载站点证书并配置 WebSocket 长连接与真实 IP 透传反代至 `http://127.0.0.1:18080`；可选叠加 Nginx `limit_req` 登录限流、恶意路径阻断（`444`）与 `Fail2ban`（`nftables` 仅封 `80/443`）实现网关层防爆破与防扫描。
 

@@ -1,0 +1,25 @@
+# 复制为 /etc/fail2ban/jail.d/netops-bastion.conf
+# 注意：
+# 1. Debian/Ubuntu 默认 jail.d/defaults-debian.conf 可能设置 backend = systemd，
+#    读取 Nginx 文件日志必须显式指定 backend = auto！
+# 2. 必须使用 port = http,https（禁止使用 allports），避免公司出口 IP 误封后连带切断 TCP 7000 的 frpc 隧道。
+
+[netops-auth]
+enabled  = true
+backend  = auto
+port     = http,https
+filter   = netops-auth
+logpath  = /var/log/nginx/netops_access.log
+findtime = 10m
+maxretry = 3
+bantime  = 30m
+
+[netops-scan]
+enabled  = true
+backend  = auto
+port     = http,https
+filter   = netops-scan
+logpath  = /var/log/nginx/netops_access.log
+findtime = 10m
+maxretry = 3
+bantime  = 30m

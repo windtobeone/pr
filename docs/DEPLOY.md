@@ -144,6 +144,34 @@
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
+### 4. 网关限流与 Fail2ban 自动封禁加固（Nginx 模式推荐）
+
+虽然 `netops-web` 后端已内置每 IP 5 分钟 5 次失败锁定（429），但该校验位于公司内网主机内存中；若在甲骨文 VPS 侧的 Nginx + Fail2ban 增加前置防护，可将高频爆破与漏洞扫描直接拦截在公网入口，避免无效流量穿透 `frp` 隧道消耗内网资源。
+
+参考仓库模板：[deploy/vps/nginx-netops.conf.example](../deploy/vps/nginx-netops.conf.example)、[deploy/vps/fail2ban-netops-auth.filter.example](../deploy/vps/fail2ban-netops-auth.filter.example)、[deploy/vps/fail2ban-netops-scan.filter.example](../deploy/vps/fail2ban-netops-scan.filter.example)、[deploy/vps/fail2ban-netops.jail.example](../deploy/vps/fail2ban-netops.jail.example)。
+
+1. **Nginx 侧配置登录限流与扫描阻断**：
+   - 创建 `/etc/nginx/conf.d/netops_limits.conf` 定义限流区：
+     ```nginx
+     limit_req_zone $binary_remote_addr zone=netops_login:10m rate=10r/m;
+     ```
+   - 按 [deploy/vps/nginx-netops.conf.example](../deploy/vps/nginx-netops.conf.example) 配置站点：
+     - 对 `location ~ ^/api/v1/auth/login(?:/totp)?$` 启用 `limit_req zone=netops_login burst=5 nodelay;` 与 `limit_req_status 429;`（`rate=10r/m` + `burst=5` 可兼容开启 2FA 后一次登录连续请求 `/login` 与 `/login/totp` 的正常行为，同时秒级阻断高并发扫号，且不误限 `/api/v1/auth/status`）；
+     - 在 `location /` 之前对 `/.git`、`/.env`、`.php`/`.asp`/`.sql`、`wp-login.php`、`phpmyadmin`、`actuator` 等常见扫描路径直接 `return 444;`。
+2. **Fail2ban 精确封禁（避坑要点）**：
+   - **禁止全站无差别匹配 `401`**：普通接口在 JWT 过期刷新时可能正常返回 `401`，因此 `netops-auth` 仅匹配 `POST /api/v1/auth/login` 与 `POST /api/v1/auth/login/totp` 的 `401`/`429`；`netops-scan` 仅匹配恶意路径触发的 `444`。
+   - **显式覆盖默认参数**：`jail.d/defaults-debian.conf` 常设 `backend = systemd`，且 `jail.local` `[DEFAULT]` 可能设较长统计窗口（如 `1d`）。因此必须在 jail 中显式配置 `backend = auto`、`findtime = 10m`、`maxretry = 3`、`bantime = 30m`。
+   - **仅封 `port = http,https`**：切勿在该 jail 使用 `allports` 封禁动作，防止公司共享出口 IP 触发封禁后连带切断 `TCP 7000` 的 `frpc` 隧道。
+3. **部署并验证 Fail2ban**：
+   ```bash
+   sudo cp /root/pr/deploy/vps/fail2ban-netops-auth.filter.example /etc/fail2ban/filter.d/netops-auth.conf
+   sudo cp /root/pr/deploy/vps/fail2ban-netops-scan.filter.example /etc/fail2ban/filter.d/netops-scan.conf
+   sudo cp /root/pr/deploy/vps/fail2ban-netops.jail.example /etc/fail2ban/jail.d/netops-bastion.conf
+   sudo systemctl reload fail2ban
+   sudo fail2ban-client status netops-auth
+   sudo fail2ban-client status netops-scan
+   ```
+
 ---
 
 ## 三、 公司内网 Linux 主机端部署
