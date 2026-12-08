@@ -6,21 +6,23 @@
         <button class="icon-btn" type="button" @click="$emit('cancel')">✕</button>
       </div>
 
-      <form class="modal-body" novalidate @submit.prevent="handleConfirm">
-        <div v-if="localError" class="alert-error">{{ localError }}</div>
-        <div v-if="message" style="color: var(--text-primary); line-height: 1.5">{{ message }}</div>
+      <form class="modal-form" novalidate @submit.prevent="handleConfirm">
+        <div class="modal-body">
+          <div v-if="localError" class="alert-error">{{ localError }}</div>
+          <div v-if="message" style="color: var(--text-primary); line-height: 1.5">{{ message }}</div>
 
-        <div v-if="mode === 'prompt'" class="form-group">
-          <label v-if="inputLabel">{{ inputLabel }}</label>
-          <input
-            ref="inputRef"
-            v-model="inputVal"
-            class="input-field"
-            :placeholder="placeholder"
-          />
+          <div v-if="mode === 'prompt'" class="form-group">
+            <label v-if="inputLabel">{{ inputLabel }}</label>
+            <input
+              ref="inputRef"
+              v-model="inputVal"
+              class="input-field"
+              :placeholder="placeholder"
+            />
+          </div>
         </div>
 
-        <div class="modal-footer" style="margin: 8px -16px -16px">
+        <div class="modal-footer">
           <button class="btn" type="button" @click="$emit('cancel')">{{ cancelText || '取消' }}</button>
           <button
             ref="confirmBtnRef"

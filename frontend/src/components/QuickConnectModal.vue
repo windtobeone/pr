@@ -6,8 +6,9 @@
         <button class="icon-btn" @click="$emit('close')">✕</button>
       </div>
 
-      <form class="modal-body" novalidate @submit.prevent="connectNow">
-        <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
+      <form class="modal-form" novalidate @submit.prevent="connectNow">
+        <div class="modal-body">
+          <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
 
         <div class="form-grid">
           <div class="form-group">
@@ -89,9 +90,10 @@
             <label>临时备注 (可选)</label>
             <input v-model="form.notes" class="input-field" placeholder="如：临时排障 / 核心口" />
           </div>
+          </div>
         </div>
 
-        <div class="modal-footer" style="margin: 8px -16px -16px">
+        <div class="modal-footer">
           <button class="btn" type="button" @click="$emit('close')">取消</button>
           <button class="btn btn-primary" type="submit" :disabled="connecting">
             {{ connecting ? '申请连接中...' : '立即连接' }}

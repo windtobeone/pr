@@ -8,7 +8,7 @@
 
       <div class="modal-body">
         <div style="display: flex; align-items: center; gap: 8px">
-          <select v-model="actionFilter" class="input-field" style="width: 220px" @change="loadLogs">
+          <select v-model="actionFilter" class="input-field" style="width: 240px; height: 30px; line-height: 28px" @change="loadLogs">
             <option value="">全部事件</option>
             <option value="terminal_connect">终端连接 (terminal_connect)</option>
             <option value="auth_login">登录成功 (auth_login)</option>

@@ -6,8 +6,9 @@
         <button class="icon-btn" @click="$emit('close')">✕</button>
       </div>
 
-      <form class="modal-body" novalidate @submit.prevent="submit">
-        <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
+      <form class="modal-form" novalidate @submit.prevent="submit">
+        <div class="modal-body">
+          <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
 
         <div class="form-grid">
           <div class="form-group">
@@ -114,9 +115,10 @@
             <label>备注</label>
             <input v-model="form.notes" class="input-field" placeholder="机房位置、设备型号等..." />
           </div>
+          </div>
         </div>
 
-        <div class="modal-footer" style="margin: 8px -16px -16px">
+        <div class="modal-footer">
           <button class="btn" type="button" @click="$emit('close')">取消</button>
           <button class="btn btn-primary" type="submit" :disabled="saving">
             {{ saving ? '保存中...' : '保存会话' }}
