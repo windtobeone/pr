@@ -38,7 +38,7 @@
 
           <div class="form-group">
             <label>用户名</label>
-            <input v-model="form.username" class="input-field" placeholder="admin" />
+            <input v-model="form.username" class="input-field" placeholder="例如：root / admin" />
           </div>
 
           <div class="form-group">
@@ -117,7 +117,7 @@ const form = reactive<QuickConnectPayload>({
   protocol: 'ssh',
   host: '',
   port: 22,
-  username: 'admin',
+  username: '',
   auth_type: 'password',
   password: '',
   private_key: '',

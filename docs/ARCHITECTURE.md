@@ -338,7 +338,7 @@
    - **备注与信息展示**:
      - 标签页标题 Tooltip 显示目标地址与完整 `notes`；
      - 每个分屏标签栏下方展示精简终端信息条（协议、`host:port`、编码、`Legacy` 标识、完整备注文本，以及搜索/清屏/字号状态）；
-     - 建连时若设备包含 `notes`，在终端首部输出醒目的 `[Note]` 提示行；`QuickConnectModal` 亦支持填写临时别名与备注。
+     - 建连时若设备包含 `notes`，在终端首部输出醒目的 `[Note]` 提示行；`QuickConnectModal` 亦支持填写临时别名与备注；新建会话与快速连接弹窗中的设备「用户名」字段默认留空。
    - **复制粘贴与鼠标手势**（均可在 `SettingsModal` 开关并持久化至 `localStorage`）：
      - 智能 `Ctrl+C`：有选中文本时执行复制并清选区，无选中时向远端发送 `\x03` 中断；
      - `Ctrl+Shift+C` / `Ctrl+Insert` 复制；`Ctrl+V`（可开关） / `Ctrl+Shift+V` / `Shift+Insert` 粘贴；

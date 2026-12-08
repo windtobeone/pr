@@ -51,7 +51,7 @@
 
           <div class="form-group">
             <label>用户名</label>
-            <input v-model="form.username" class="input-field" placeholder="admin" />
+            <input v-model="form.username" class="input-field" placeholder="例如：root / admin" />
           </div>
 
           <div class="form-group">
@@ -148,7 +148,7 @@ const form = reactive<SessionFormPayload>({
   protocol: props.editingSession?.protocol ?? 'ssh',
   host: props.editingSession?.host ?? '',
   port: props.editingSession?.port ?? 22,
-  username: props.editingSession?.username ?? 'admin',
+  username: props.editingSession?.username ?? '',
   auth_type: props.editingSession?.auth_type ?? 'password',
   password: '',
   private_key: '',
