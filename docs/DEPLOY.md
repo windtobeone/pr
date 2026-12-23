@@ -174,7 +174,52 @@
 
 ---
 
-## 三、 公司内网 Linux 主机端部署
+## 三、 公司内网 Linux 生产机一键部署（免拉取源码，基于 GitHub 构建产物）
+
+当推送版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）或手动在 GitHub Actions 运行 **Release & Multi-Arch Build**（[release.yml](../.github/workflows/release.yml)）后，CI 会自动构建并发布两套产物到公开仓库 `windtobeone/pr`：
+- **GHCR 多架构镜像**：`ghcr.io/windtobeone/pr:vX.Y.Z` / `:latest`（`amd64` + `arm64`）
+- **GitHub Release 裸机二进制包与一键脚本**：`netops-bastion-vX.Y.Z-linux-<arch>.tar.gz`、`SHA256SUMS.txt`、`docker-compose.ghcr.yml`、`install-docker.sh`、`install-host.sh`
+
+生产机**无需 `git clone` 仓库代码**，按需求选择 **Docker 部署** 或 **主机原生 `systemd` 部署** 执行一条命令即可。
+
+### 方式 A：生产机 Docker 一键部署 / 升级
+
+适合已安装 Docker 与 Docker Compose v2 的生产主机：
+
+1. **仅内网直连部署**（默认开启本机 `:9443` 自签 HTTPS，数据保存在 `/opt/netops-bastion/data`）：
+   ```bash
+   curl -fsSL https://github.com/windtobeone/pr/releases/latest/download/install-docker.sh | sudo bash
+   ```
+2. **同时开启 `frpc` 公网穿透**（传入 `FRP_SERVER` 与 `FRP_TOKEN` 即可自动生成 `frpc.toml` 并启用 Compose `--profile frp`）：
+   ```bash
+   curl -fsSL https://github.com/windtobeone/pr/releases/latest/download/install-docker.sh | \
+     sudo FRP_SERVER=161.153.100.87 FRP_PORT=7000 FRP_TOKEN="你的frpToken" bash
+   ```
+3. **保留旧测试/历史数据迁移部署**（将旧 `data/` 拷入并自动保持 `APP_MASTER_KEY` 留空以继续沿用原 `.master.key` 解密设备密码）：
+   ```bash
+   curl -fsSL https://github.com/windtobeone/pr/releases/latest/download/install-docker.sh | \
+     sudo MIGRATE_DATA_DIR=/root/pr/deploy/intranet/data bash
+   ```
+   > **升级说明**：后续新版本发布后，在生产机直接重跑同一条安装命令（或指定 `NETOPS_VERSION=v1.0.1`），脚本会自动拉取新镜像重启容器，**且绝不覆盖已有 `.env`、`frpc.toml` 与 `.master.key`**。
+
+### 方式 B：生产机主机原生 `systemd` 一键部署 / 升级（无需 Docker）
+
+得益于后端 `CGO_ENABLED=0` 与前端静态资源内嵌，生产机无需安装 Docker、Go 或 Node.js：
+
+1. **一键安装并启动 `netops-bastion.service`**（自动校验 `SHA256SUMS.txt`、创建低权限 `netops` 系统账号、收紧 `.env` 与 `data/` 权限）：
+   ```bash
+   curl -fsSL https://github.com/windtobeone/pr/releases/latest/download/install-host.sh | sudo bash
+   ```
+2. **可选参数（按需通过 `sudo KEY=VAL bash` 传入）**：
+   - `WITH_FRP=true FRP_SERVER=161.153.100.87 FRP_TOKEN="你的frpToken"`：同步安装官方 `frpc` 二进制并托管为 `netops-frpc.service`；
+   - `MIGRATE_DATA_DIR=/path/to/old/data`：迁移旧库 `netops.db` 与 `.master.key`（自动 `chown netops:netops` 与 `chmod 600`/`700`）；
+   - `NETOPS_VERSION=v1.0.0`：指定安装特定 Release 版本；
+   - `GH_PROXY=https://你的GitHub加速前缀/`：内网访问 GitHub 较慢时指定下载代理；
+   - `LOCAL_TAR=/tmp/netops-bastion-v1.0.0-linux-amd64.tar.gz`：完全断外网主机离线安装。
+
+---
+
+## 三（备选）、 本地源码构建部署（开发机 / 自定义改码场景）
 
 ### 1. 如从临时测试容器切换至正式编排
 
@@ -249,12 +294,14 @@ docker compose up -d
 docker compose up -d --no-build
 ```
 
-> **离线/受限网络迁移提示**：若部署到另一台内网主机且访问 Docker Hub 不稳定，可在已构建机器导出镜像：
+> **离线/受限网络迁移提示**：若 Docker 生产机无法直连 `ghcr.io`，可在联网机器拉取并导出：
 > ```bash
-> docker save -o netops-bastion.tar netops-bastion:latest fatedier/frpc:v0.61.1
+> docker pull ghcr.io/windtobeone/pr:latest && docker pull fatedier/frpc:v0.61.1
+> docker save -o netops-bastion.tar ghcr.io/windtobeone/pr:latest fatedier/frpc:v0.61.1
 > # 传输到目标主机后执行：
 > docker load -i netops-bastion.tar
 > ```
+> 主机原生部署可直接下载 Release 中的 `netops-bastion-vX.Y.Z-linux-<arch>.tar.gz` 与 `install-host.sh` 传至内网执行 `sudo LOCAL_TAR=... bash install-host.sh`。
 
 ---
 

@@ -1,0 +1,196 @@
+name: Release & Multi-Arch Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（如 v1.0.0）'
+        required: true
+        default: 'v1.0.0'
+        type: string
+      mark_latest:
+        description: '是否同步更新 GHCR :latest 标签与 GitHub Latest Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  test:
+    name: Build & Verify Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Typecheck & Build Frontend
+        run: |
+          cd frontend
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Sync Embedded Dist
+        run: |
+          rm -rf backend/internal/server/dist/*
+          cp -r frontend/dist/* backend/internal/server/dist/
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run Go Tests & Vet
+        run: |
+          cd backend
+          go test -v ./...
+          go vet ./...
+
+  release-binaries:
+    name: Build Host Binaries & Publish Release
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Release Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.version }}"
+            IS_LATEST="${{ inputs.mark_latest }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            IS_LATEST="true"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "make_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Frontend
+        run: |
+          cd frontend
+          npm ci --no-audit --no-fund
+          npm run build
+          cd ..
+          rm -rf backend/internal/server/dist/*
+          cp -r frontend/dist/* backend/internal/server/dist/
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Cross-Compile & Package Release Tarballs
+        run: |
+          mkdir -p dist-release
+          VERSION="${{ steps.ver.outputs.tag }}"
+          for ARCH in amd64 arm64; do
+            STAGE="stage-${ARCH}"
+            mkdir -p "${STAGE}/deploy/intranet" "${STAGE}/deploy/systemd"
+            (
+              cd backend
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build \
+                -ldflags="-s -w -X main.Version=${VERSION}" \
+                -o "../${STAGE}/netops-bastion" ./cmd/server
+            )
+            cp deploy/intranet/.env.example "${STAGE}/deploy/intranet/"
+            cp deploy/intranet/frpc.toml.example "${STAGE}/deploy/intranet/"
+            cp deploy/systemd/netops-bastion.service "${STAGE}/deploy/systemd/"
+            tar -C "${STAGE}" -czf "dist-release/netops-bastion-${VERSION}-linux-${ARCH}.tar.gz" .
+            rm -rf "${STAGE}"
+          done
+          cp deploy/intranet/docker-compose.ghcr.yml dist-release/
+          cp deploy/scripts/install-docker.sh dist-release/
+          cp deploy/scripts/install-host.sh dist-release/
+          chmod +x dist-release/*.sh
+          (cd dist-release && sha256sum * > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "NetOps Bastion ${{ steps.ver.outputs.tag }}"
+          make_latest: ${{ steps.ver.outputs.make_latest }}
+          generate_release_notes: true
+          files: dist-release/*
+
+  release-docker:
+    name: Build & Push GHCR Multi-Arch Image
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Image Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.version }}"
+            IS_LATEST="${{ inputs.mark_latest }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            IS_LATEST="true"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ steps.ver.outputs.tag }}
+            type=raw,value=latest,enable=${{ steps.ver.outputs.is_latest == 'true' }}
+
+      - name: Build and Push Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.ver.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+

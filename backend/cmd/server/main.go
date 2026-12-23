@@ -17,6 +17,9 @@ import (
 	"netops-bastion/internal/server"
 )
 
+// Version is injected at build time via -ldflags "-X main.Version=...".
+var Version = "dev"
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -70,7 +73,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("NetOps Bastion HTTP listening on %s (data_dir=%s)", cfg.ListenAddr, cfg.DataDir)
+		log.Printf("NetOps Bastion %s HTTP listening on %s (data_dir=%s)", Version, cfg.ListenAddr, cfg.DataDir)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("listen error: %v", err)
 		}

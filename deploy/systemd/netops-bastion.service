@@ -1,0 +1,26 @@
+[Unit]
+Description=NetOps Bastion (WebSSH / WebTelnet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=netops
+Group=netops
+WorkingDirectory=/opt/netops-bastion
+EnvironmentFile=/etc/netops-bastion/netops.env
+ExecStart=/usr/local/bin/netops-bastion
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/netops-bastion/data
+
+[Install]
+WantedBy=multi-user.target
+

@@ -443,8 +443,15 @@
 
 ---
 
-## 8. 容器化部署规范
+## 8. 容器化、主机原生与 GitHub CI/CD 部署规范
 
+- **GitHub Actions 自动发布 (`.github/workflows/release.yml`)**:
+  - 推送版本标签 `v*` 或手动触发 `workflow_dispatch` 时，自动执行前端编译、Go 单元测试与 `go vet`，随后并行产出：
+    1. **GHCR 多架构容器镜像** (`ghcr.io/windtobeone/pr:vX.Y.Z` / `:latest`，支持 `linux/amd64` 与 `linux/arm64`)；
+    2. **GitHub Release 裸机单文件压缩包与一键脚本** (`netops-bastion-vX.Y.Z-linux-{amd64,arm64}.tar.gz`、`SHA256SUMS.txt`、`docker-compose.ghcr.yml`、`install-docker.sh`、`install-host.sh`)。
+- **生产机免源码一键部署**:
+  - **Docker 模式 (`deploy/scripts/install-docker.sh` + `deploy/intranet/docker-compose.ghcr.yml`)**：拉取 GHCR 镜像并管理 `/opt/netops-bastion`，通过 Compose `profiles: ["frp"]` 按需启用 `frpc`，升级或指定 `MIGRATE_DATA_DIR` 迁移旧库时保留 `.env` 与 `.master.key` 不覆盖。
+  - **主机原生模式 (`deploy/scripts/install-host.sh` + `deploy/systemd/netops-bastion.service`)**：校验 `SHA256SUMS.txt` 后安装 `CGO_ENABLED=0` 静态单文件到 `/usr/local/bin/netops-bastion`，以最小权限 `netops` 系统账号及 `systemd` 沙箱运行（支持可选同机托管 `frpc` 与 `--local-tar` / `LOCAL_TAR` 离线安装）。
 - **公司内网 Linux 主机 (`deploy/intranet/docker-compose.yml`)**:
   - `netops-web` 与 `frpc` 推荐使用 `network_mode: host`，确保与宿主机拥有完全一致的公司内网设备路由与 DNS 解析能力，避免 Docker 默认 `172.17.0.0/16` 网段与企业内网冲突；`netops-web` 默认仅监听 `127.0.0.1:8080`。
   - 挂载 `./data:/app/data` 持久化数据库、密钥文件与转录日志。

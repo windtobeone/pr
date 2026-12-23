@@ -14,7 +14,8 @@ RUN go mod download
 COPY backend/ ./
 RUN rm -rf internal/server/dist/*
 COPY --from=frontend-builder /frontend/dist ./internal/server/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /netops-bastion ./cmd/server
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X main.Version=${VERSION}" -o /netops-bastion ./cmd/server
 
 # Stage 3: Minimal production runtime
 FROM alpine:3.21
