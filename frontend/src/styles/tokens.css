@@ -1,0 +1,184 @@
+:root {
+  color-scheme: dark;
+  --bg-app: #14171f;
+  --bg-ribbon: #232834;
+  --bg-sidebar: #1b202a;
+  --bg-panel: #1e2430;
+  --bg-elevated: #283040;
+  --bg-hover: #2e3748;
+  --bg-active: #274472;
+  --bg-stage: #0d1017;
+  --bg-terminal: #0b0e14;
+  --bg-tabbar: #1a1f29;
+  --bg-infobar: #131822;
+  --bg-searchbar: #1a2130;
+  --bg-quickbar: #171c26;
+  --bg-multiexec: #1d2233;
+  --border-multiexec: #394867;
+  --bg-transcript: #090b10;
+  --bg-hud: rgba(15, 23, 42, 0.92);
+  --text-hud: #e2e8f0;
+  --bg-auth: radial-gradient(circle at top, #1e293b 0%, #0f172a 65%);
+  --bg-backdrop: rgba(5, 8, 15, 0.72);
+  --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.55);
+  --shadow-menu: 0 12px 30px rgba(0, 0, 0, 0.55);
+  --border-subtle: #2f3747;
+  --border-strong: #435068;
+  --text-primary: #e6ebf5;
+  --text-strong: #f8fafc;
+  --text-group: #cbd5e1;
+  --text-secondary: #9aa7bd;
+  --text-muted: #6c7991;
+  --text-note: #93c5fd;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft-bg: rgba(59, 130, 246, 0.2);
+  --accent-soft-border: rgba(59, 130, 246, 0.4);
+  --accent-soft-text: #bfdbfe;
+  --accent-focus-ring: rgba(59, 130, 246, 0.18);
+  --tool-active-text: #ffffff;
+  --tool-active-subtext: #bfdbfe;
+  --pane-focused-label: #60a5fa;
+  --success: #22c55e;
+  --success-bg: rgba(34, 197, 94, 0.18);
+  --success-text: #4ade80;
+  --warning: #f59e0b;
+  --warning-bg: rgba(245, 158, 11, 0.18);
+  --warning-text: #fbbf24;
+  --warning-border: rgba(245, 158, 11, 0.28);
+  --danger: #ef4444;
+  --danger-bg: rgba(239, 68, 68, 0.18);
+  --danger-border: rgba(239, 68, 68, 0.42);
+  --danger-text: #fca5a5;
+  --ssh-badge: #0ea5e9;
+  --ssh-badge-bg: rgba(14, 165, 233, 0.2);
+  --ssh-badge-text: #38bdf8;
+  --telnet-badge: #f59e0b;
+  --telnet-badge-bg: rgba(245, 158, 11, 0.2);
+  --telnet-badge-text: #fbbf24;
+  --mini-tag-bg: rgba(148, 163, 184, 0.16);
+  --tree-guide: rgba(148, 163, 184, 0.22);
+  --tree-guide-hover: rgba(96, 165, 250, 0.5);
+  --drop-root-bg: rgba(30, 41, 59, 0.55);
+  --drop-active-bg: rgba(59, 130, 246, 0.22);
+  --drop-active-text: #dbeafe;
+  --brand-gradient: linear-gradient(135deg, #2563eb, #06b6d4);
+  --infobar-note-bg: rgba(245, 158, 11, 0.14);
+  --infobar-note-border: rgba(245, 158, 11, 0.28);
+  --infobar-note-text: #fcd34d;
+  --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace;
+}
+
+/* 明暖色护眼主题（柔和纸张米白 + 琥珀暖棕） */
+[data-theme='warm'] {
+  color-scheme: light;
+  --bg-app: #f3ede0;
+  --bg-ribbon: #ebe2cf;
+  --bg-sidebar: #eee6d6;
+  --bg-panel: #f9f5eb;
+  --bg-elevated: #e8decb;
+  --bg-hover: #dfd3bc;
+  --bg-active: #edd6b5;
+  --bg-stage: #ede4d2;
+  --bg-terminal: #faf6eb;
+  --bg-tabbar: #e8dfcd;
+  --bg-infobar: #f1e9d9;
+  --bg-searchbar: #efe6d5;
+  --bg-quickbar: #ede4d3;
+  --bg-multiexec: #f3e8d2;
+  --border-multiexec: #d8c39e;
+  --bg-transcript: #f5efe1;
+  --bg-hud: rgba(58, 46, 33, 0.9);
+  --text-hud: #fcf8ef;
+  --bg-auth: radial-gradient(circle at top, #f7f1e3 0%, #e9dec8 70%);
+  --bg-backdrop: rgba(66, 52, 34, 0.36);
+  --shadow-card: 0 20px 50px rgba(82, 62, 34, 0.16);
+  --shadow-menu: 0 12px 28px rgba(82, 62, 34, 0.18);
+  --border-subtle: #d9ceb8;
+  --border-strong: #c2b398;
+  --text-primary: #2e251b;
+  --text-strong: #1f1810;
+  --text-group: #3e3326;
+  --text-secondary: #5e5040;
+  --text-muted: #867663;
+  --text-note: #9a4a12;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft-bg: rgba(180, 83, 9, 0.14);
+  --accent-soft-border: rgba(180, 83, 9, 0.4);
+  --accent-soft-text: #8c3d06;
+  --accent-focus-ring: rgba(180, 83, 9, 0.18);
+  --tool-active-text: #7c2d12;
+  --tool-active-subtext: #9a3412;
+  --pane-focused-label: #b45309;
+  --success: #15803d;
+  --success-bg: rgba(21, 128, 61, 0.13);
+  --success-text: #166534;
+  --warning: #b45309;
+  --warning-bg: rgba(180, 83, 9, 0.14);
+  --warning-text: #92400e;
+  --warning-border: rgba(180, 83, 9, 0.32);
+  --danger: #dc2626;
+  --danger-bg: rgba(220, 38, 38, 0.12);
+  --danger-border: rgba(220, 38, 38, 0.36);
+  --danger-text: #b91c1c;
+  --ssh-badge: #0369a1;
+  --ssh-badge-bg: rgba(3, 105, 161, 0.12);
+  --ssh-badge-text: #0369a1;
+  --telnet-badge: #b45309;
+  --telnet-badge-bg: rgba(180, 83, 9, 0.14);
+  --telnet-badge-text: #a1490a;
+  --mini-tag-bg: rgba(120, 100, 74, 0.14);
+  --tree-guide: rgba(140, 118, 90, 0.32);
+  --tree-guide-hover: rgba(180, 83, 9, 0.55);
+  --drop-root-bg: rgba(235, 224, 204, 0.72);
+  --drop-active-bg: rgba(180, 83, 9, 0.14);
+  --drop-active-text: #7c2d12;
+  --brand-gradient: linear-gradient(135deg, #d97706, #b45309);
+  --infobar-note-bg: rgba(217, 119, 6, 0.12);
+  --infobar-note-border: rgba(180, 83, 9, 0.3);
+  --infobar-note-text: #92400e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+

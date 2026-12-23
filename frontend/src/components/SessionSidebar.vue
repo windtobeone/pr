@@ -80,36 +80,19 @@
             </div>
           </div>
           <div v-if="ungroupedSessions.length > 0 && ungroupedExpanded" class="tree-children">
-            <div
+            <SessionItemRow
               v-for="sess in ungroupedSessions"
               :key="sess.id"
-              class="tree-item"
-              :class="{ 'dragging-item': dragState?.kind === 'session' && dragState.id === sess.id }"
-              draggable="true"
-              :title="sessionTooltip(sess)"
-              @dblclick="$emit('connect-session', sess)"
-              @dragstart.stop="onDragStartUngroupedSession($event, sess.id)"
-              @dragend="clearDrag"
-            >
-              <div class="tree-item-main">
-                <span class="proto-pill" :class="sess.protocol" style="margin-top: 2px">{{ sess.protocol }}</span>
-                <div class="tree-item-text">
-                  <div class="tree-item-name">
-                    {{ sess.name }}
-                    <span v-if="sess.legacy_ssh && sess.protocol === 'ssh'" class="mini-tag">Legacy</span>
-                    <span v-if="sess.encoding === 'gbk'" class="mini-tag">GBK</span>
-                  </div>
-                  <div class="tree-item-host">{{ sess.username ? sess.username + '@' : '' }}{{ sess.host }}:{{ sess.port }}</div>
-                  <div v-if="sess.notes" class="tree-item-notes">📝 {{ sess.notes }}</div>
-                </div>
-              </div>
-              <div class="tree-item-actions" @click.stop>
-                <button class="icon-btn" title="连接" @click="$emit('connect-session', sess)">▶</button>
-                <button class="icon-btn" title="克隆此设备" @click="$emit('clone-session', sess)">❐</button>
-                <button class="icon-btn" title="编辑" @click="$emit('edit-session', sess)">✎</button>
-                <button class="icon-btn danger" title="删除" @click="$emit('delete-session', sess)">✕</button>
-              </div>
-            </div>
+              :session="sess"
+              :tooltip="sessionTooltip(sess)"
+              :dragging="dragState?.kind === 'session' && dragState.id === sess.id"
+              @connect="(s) => $emit('connect-session', s)"
+              @clone="(s) => $emit('clone-session', s)"
+              @edit="(s) => $emit('edit-session', s)"
+              @delete="(s) => $emit('delete-session', s)"
+              @drag-start="(id) => startDrag('session', id)"
+              @drag-end="clearDrag"
+            />
           </div>
         </div>
 
@@ -129,6 +112,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import SessionGroupNode, { type GroupTreeNode, type SidebarDragState } from './SessionGroupNode.vue';
+import SessionItemRow from './SessionItemRow.vue';
 import type { DeviceSession, SessionGroup } from '../types';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, terminalPrefs } from '../utils/terminalPrefs';
 
@@ -173,14 +157,6 @@ const showRootDropZone = computed(() => {
 
 function startDrag(kind: 'group' | 'session', id: number) {
   dragState.value = { kind, id };
-}
-
-function onDragStartUngroupedSession(e: DragEvent, sessionId: number) {
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', `session:${sessionId}`);
-  }
-  startDrag('session', sessionId);
 }
 
 function clearDrag() {

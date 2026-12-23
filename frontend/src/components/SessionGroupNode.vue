@@ -58,42 +58,26 @@
         @drag-end="$emit('drag-end')"
       />
 
-      <div
+      <SessionItemRow
         v-for="sess in node.sessions"
         :key="sess.id"
-        class="tree-item"
-        :class="{ 'dragging-item': dragState?.kind === 'session' && dragState.id === sess.id }"
-        draggable="true"
-        :title="sessionTooltip(sess)"
-        @dblclick="$emit('connect-session', sess)"
-        @dragstart.stop="onDragStartSession($event, sess.id)"
-        @dragend="$emit('drag-end')"
-      >
-        <div class="tree-item-main">
-          <span class="proto-pill" :class="sess.protocol" style="margin-top: 2px">{{ sess.protocol }}</span>
-          <div class="tree-item-text">
-            <div class="tree-item-name">
-              {{ sess.name }}
-              <span v-if="sess.legacy_ssh && sess.protocol === 'ssh'" class="mini-tag">Legacy</span>
-              <span v-if="sess.encoding === 'gbk'" class="mini-tag">GBK</span>
-            </div>
-            <div class="tree-item-host">{{ sess.username ? sess.username + '@' : '' }}{{ sess.host }}:{{ sess.port }}</div>
-            <div v-if="sess.notes" class="tree-item-notes">📝 {{ sess.notes }}</div>
-          </div>
-        </div>
-        <div class="tree-item-actions" @click.stop>
-          <button class="icon-btn" title="连接" @click="$emit('connect-session', sess)">▶</button>
-          <button class="icon-btn" title="克隆此设备" @click="$emit('clone-session', sess)">❐</button>
-          <button class="icon-btn" title="编辑" @click="$emit('edit-session', sess)">✎</button>
-          <button class="icon-btn danger" title="删除" @click="$emit('delete-session', sess)">✕</button>
-        </div>
-      </div>
+        :session="sess"
+        :tooltip="sessionTooltip(sess)"
+        :dragging="dragState?.kind === 'session' && dragState.id === sess.id"
+        @connect="(s) => $emit('connect-session', s)"
+        @clone="(s) => $emit('clone-session', s)"
+        @edit="(s) => $emit('edit-session', s)"
+        @delete="(s) => $emit('delete-session', s)"
+        @drag-start="(id) => $emit('drag-start-session', id)"
+        @drag-end="$emit('drag-end')"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import SessionItemRow from './SessionItemRow.vue';
 import type { DeviceSession, SessionGroup } from '../types';
 
 export interface GroupTreeNode {
@@ -144,14 +128,6 @@ function onDragStartGroup(e: DragEvent) {
     e.dataTransfer.setData('text/plain', `group:${props.node.group.id}`);
   }
   emit('drag-start-group', props.node.group.id);
-}
-
-function onDragStartSession(e: DragEvent, sessionId: number) {
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', `session:${sessionId}`);
-  }
-  emit('drag-start-session', sessionId);
 }
 
 function onDragOverGroup(e: DragEvent) {
