@@ -143,11 +143,14 @@
 2. **密码与双因素认证（2FA / TOTP）**:
    - 登录密码使用 `bcrypt`（cost 12）哈希存储。
    - 支持基于 RFC 6238 的 6 位 TOTP 动态口令（30 秒周期，容忍 ±1 步时间偏差）。
-   - 登录接口受 IP 维度速率限制保护（5 分钟内连续失败 5 次触发临时锁定，返回 `429`）。
+   - 登录接口受 IP 维度速率限制保护（5 分钟内连续失败 5 次触发临时锁定，返回 `429`；限流表设容量上限防内存膨胀）。
+   - `X-Forwarded-For` 仅在来源属于 `TRUSTED_PROXIES` 时从右向左剥离可信代理并校验合法 IP，防止左端伪造头绕过限流或污染审计 IP。
+   - TOTP 校验记录最近消费的时间步 `last_totp_step` 防止 90 秒窗口内重放；已开启 2FA 时拒绝调用 `/2fa/setup` 覆盖现行密钥。
    - 开启 TOTP 后，密码校验通过仅颁发 5 分钟有效期的 `challenge_token`，必须通过 `POST /api/v1/auth/login/totp` 校验动态口令后才签发正式会话 Cookie。
-   - 支持环境变量 `REQUIRE_2FA=true` 强制开启策略（未绑定时登录后提示立即绑定）。
+   - 支持环境变量 `REQUIRE_2FA=true` 强制开启策略：未绑定前后端业务/会话/终端/审计接口统一返回 `403 TWO_FA_REQUIRED` 拦截，前端顶部同步引导绑定。
 3. **会话令牌与 Cookie 安全**:
-   - 认证成功后签发 HS256 JWT，写入 `HttpOnly`、`SameSite=Lax` Cookie（`netops_token`）；若请求为 HTTPS 或配置 `COOKIE_SECURE=true` 则自动附加 `Secure` 标记。
+   - 认证成功后签发 HS256 JWT（含 `token_version` 版本号），写入 `HttpOnly`、`SameSite=Lax` Cookie（`netops_token`）；若请求为 HTTPS 或配置 `COOKIE_SECURE=true` 则自动附加 `Secure` 标记。修改密码或开关 2FA 自动递增 `token_version`，使历史会话 Cookie 立即失效。
+   - 全站响应附加 `Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 与 `Referrer-Policy: same-origin`；内嵌静态服务显式拦截 `.` 开头敏感路径（如 `/.env`、`/.git/HEAD`）及未命中资源返回 `404`，并为 `index.html` 与 `/assets/*` 分别设置 `no-cache` 与 `immutable` 缓存头。
 4. **设备凭证静态加密**:
    - 设备密码与 SSH 私钥/口令在写入 SQLite 前，使用 **AES-256-GCM**（随机 12 字节 Nonce）加密存储。
    - 主密钥来自环境变量 `APP_MASTER_KEY`；若未配置，首次启动将在 `DATA_DIR/.master.key` 自动生成并按 `0600` 权限持久化，保证容器重启后仍可解密。
@@ -170,9 +173,21 @@
 | `username` | TEXT UNIQUE NOT NULL | 用户名 |
 | `password_hash` | TEXT NOT NULL | bcrypt 密码哈希 |
 | `totp_secret_enc` | TEXT | AES-GCM 加密后的 Base32 TOTP 密钥 |
+| `pending_totp_secret_enc` | TEXT | 待激活 2FA 密钥（启用前不覆盖已生效密钥） |
 | `totp_enabled` | INTEGER NOT NULL DEFAULT 0 | `0` 未启用 / `1` 已启用 |
+| `last_totp_step` | INTEGER NOT NULL DEFAULT 0 | 最近已消费 TOTP 时间步（防窗口内重放） |
+| `token_version` | INTEGER NOT NULL DEFAULT 1 | 会话令牌版本（改密/变更 2FA 时自增失效旧 Cookie） |
 | `created_at` | DATETIME NOT NULL | 创建时间 |
 | `updated_at` | DATETIME NOT NULL | 更新时间 |
+
+### 4.1.1 `ssh_known_hosts`
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `host_port` | TEXT PK | 目标地址与端口（如 `192.168.10.1:22`） |
+| `fingerprint` | TEXT NOT NULL | SSH 主机公钥 SHA-256 指纹（TOFU 首次连接钉扎） |
+| `key_type` | TEXT NOT NULL | 主机公钥类型（如 `ssh-ed25519` / `ssh-rsa`） |
+| `first_seen` | DATETIME NOT NULL | 首次信任时间 |
+| `last_seen` | DATETIME NOT NULL | 最近验证时间 |
 
 ### 4.2 `session_groups`
 | 字段 | 类型 | 说明 |
@@ -273,8 +288,10 @@
 | `PUT` | `/api/v1/sessions/{id}` | 更新设备会话（`password`/`private_key`/`passphrase` 留空或省略表示保留原密文；传 `"__CLEAR__"` 或布尔标记 `clear_password` 可清空） |
 | `PATCH` | `/api/v1/sessions/{id}/move` | 移动设备所属分组 `{ "group_id": number \| null }`（不改动设备凭证与连接参数） |
 | `DELETE` | `/api/v1/sessions/{id}` | 删除设备会话 |
-| `GET` | `/api/v1/sessions/export` | 导出全部分组与设备清单（严格脱敏，不包含任何密码或私钥） |
+| `GET` | `/api/v1/sessions/export` | 导出全部分组与设备清单（严格脱敏，不包含任何密码或私钥；CSV 导出自动中和公式前缀） |
 | `POST` | `/api/v1/sessions/import` | 批量导入设备会话 `{ "items": ImportSessionItem[] }`；按 `group_path`（`/` 分隔）自动创建多级分组，加密存储附带密码并记录一条 `session_import` 审计 |
+| `GET` | `/api/v1/ssh/known-hosts` | 查询已钉扎的 SSH TOFU 主机指纹列表 `{ "known_hosts": SSHKnownHost[] }` |
+| `DELETE` | `/api/v1/ssh/known-hosts?host_port=` | 清除指定主机的 SSH 历史指纹（设备重装/更换硬件后重连用），并记录 `ssh_host_key_reset` 审计 |
 | `GET` | `/api/v1/commands` | 获取常用快捷命令列表 `{ "commands": QuickCommand[] }` |
 | `POST` | `/api/v1/commands` | 新建快捷命令 `{ "name": string, "command": string, "append_newline": bool, "category": string, "sort_order"?: number }` |
 | `PUT` | `/api/v1/commands/{id}` | 更新快捷命令 |
@@ -359,11 +376,11 @@
 ## 6. 前端交互与仿 MobaXterm UI 规范
 
 1. **TopToolbar（顶部 MobaXterm 风格功能栏）**:
-   - `Session`: 打开新建设备会话弹窗
+   - `Session`: 打开新建设备会话弹窗（编辑模式支持独立清除已保存密码/SSH 私钥/口令及重置已信任 SSH 主机指纹）
    - `Quick Connect`: 打开快速连接弹窗（SSH / Telnet 直连）
    - `Split`: 切换布局模式（`1x1 单屏`、`1x2 左右分屏`、`2x1 上下分屏`、`2x2 四分屏`）
    - `MultiExec`: 开启/关闭批量广播执行模式
-   - `Audit`: 打开审计日志与终端转录查看器
+   - `Audit`: 打开审计日志与终端转录查看器（支持事件筛选、分页翻页及异步加载防竞态）
    - `Settings`: 打开纯终端控制与交互偏好设置弹窗（界面主题切换、字号调节/重置、选中即复制、`Ctrl+V` 粘贴、右键模式、常用命令栏默认展开；支持直达 Help 查看快捷键）
    - `Theme`: 顶部工具栏及登录卡片提供一键主题切换（默认「深邃暗夜」与「明暖护眼」双主题，全界面与 `xterm.js` 终端配色联动并持久化至 `localStorage`）
    - `Help`: 打开快捷键速查与设备连接/HTTPS 使用指南弹窗（支持 `Alt+H` 或 `F1`）
