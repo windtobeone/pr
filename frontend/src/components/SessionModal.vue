@@ -90,10 +90,21 @@
                 class="input-field"
                 placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
               ></textarea>
+              <label v-if="editingSession?.has_private_key" class="checkbox-row" style="margin-top: 4px">
+                <input v-model="form.clear_private_key" type="checkbox" />
+                <span>清除已保存的 SSH 私钥</span>
+              </label>
             </div>
             <div class="form-group full">
-              <label>私钥口令 (可选)</label>
+              <label>
+                私钥口令 (可选)
+                <span v-if="editingSession?.has_passphrase" style="color: var(--pane-focused-label)">(已保存口令，留空不变)</span>
+              </label>
               <input v-model="form.passphrase" type="password" class="input-field" placeholder="Passphrase" />
+              <label v-if="editingSession?.has_passphrase" class="checkbox-row" style="margin-top: 4px">
+                <input v-model="form.clear_passphrase" type="checkbox" />
+                <span>清除已保存的私钥口令</span>
+              </label>
             </div>
           </template>
 
@@ -102,6 +113,12 @@
               <input v-model="form.legacy_ssh" type="checkbox" />
               <span>启用老旧网络设备 SSH 兼容算法 (SHA1 / CBC / ssh-rsa，适配老思科/华为/H3C)</span>
             </label>
+            <div v-if="editingSession && form.host.trim()" style="display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap">
+              <button class="btn btn-sm" type="button" :disabled="resettingHostKey" @click="resetKnownHost">
+                {{ resettingHostKey ? '清理中...' : '🔑 重置已信任 SSH 主机指纹' }}
+              </button>
+              <span v-if="hostKeyMsg" style="font-size: 11.5px; color: var(--text-secondary)">{{ hostKeyMsg }}</span>
+            </div>
           </div>
 
           <div v-if="form.protocol === 'telnet'" class="form-group full">
@@ -168,6 +185,8 @@ const form = reactive<SessionFormPayload>({
   private_key: '',
   passphrase: '',
   clear_password: false,
+  clear_private_key: false,
+  clear_passphrase: false,
   legacy_ssh: source?.legacy_ssh ?? false,
   encoding: source?.encoding ?? 'utf-8',
   telnet_auto_login: source?.telnet_auto_login ?? false,
@@ -176,6 +195,25 @@ const form = reactive<SessionFormPayload>({
 
 const saving = ref(false);
 const errorMsg = ref('');
+const resettingHostKey = ref(false);
+const hostKeyMsg = ref('');
+
+async function resetKnownHost() {
+  const host = form.host.trim();
+  const port = form.port || 22;
+  if (!host) return;
+  const hostPort = host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`;
+  resettingHostKey.value = true;
+  hostKeyMsg.value = '';
+  try {
+    await api.deleteKnownHost(hostPort);
+    hostKeyMsg.value = `已清除 ${hostPort} 指纹，下次连接将重新信任`;
+  } catch (err) {
+    hostKeyMsg.value = err instanceof ApiError && err.status === 404 ? `当前未保存 ${hostPort} 的指纹记录` : '重置失败';
+  } finally {
+    resettingHostKey.value = false;
+  }
+}
 
 function onProtocolChange() {
   if (form.protocol === 'ssh' && form.port === 23) {

@@ -7,7 +7,13 @@ your.vps.domain.com {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "same-origin"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' wss: ws:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
 	}
+
+	@scanner_probes {
+		path_regexp ^/(\..*|.*\.(php|asp|aspx|jsp|cgi|pl|env|ini|bak|sql|swp)$|(wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php|phpmyadmin|pma|adminer|actuator|cgi-bin|vendor/phpunit)(/|$))
+	}
+	abort @scanner_probes
 
 	reverse_proxy frps:18080 {
 		header_up Host {host}

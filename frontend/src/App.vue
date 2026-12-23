@@ -111,7 +111,7 @@
       v-if="showAccount"
       :user="currentUser"
       @close="showAccount = false"
-      @user-updated="(u) => (currentUser = u)"
+      @user-updated="onUserUpdated"
     />
 
     <HelpModal v-if="showHelp" @close="showHelp = false" />
@@ -134,7 +134,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { api, ApiError } from './api/client';
+import { api, ApiError, setUnauthorizedHandler } from './api/client';
 import AccountSecurityModal from './components/AccountSecurityModal.vue';
 import AuditModal from './components/AuditModal.vue';
 import DialogModal from './components/DialogModal.vue';
@@ -210,7 +210,7 @@ async function bootstrap() {
     initialized.value = status.initialized;
     require2FA.value = status.require_2fa;
     currentUser.value = status.authenticated && status.user ? status.user : null;
-    if (currentUser.value) {
+    if (currentUser.value && (!require2FA.value || currentUser.value.totp_enabled)) {
       await loadInventory();
     }
   } catch (err) {
@@ -240,10 +240,47 @@ async function loadQuickCommands() {
   }
 }
 
+function clearAuthenticatedSessionState() {
+  openTabs.value = [];
+  for (const k of Object.keys(activeTabByPane)) {
+    delete activeTabByPane[Number(k)];
+  }
+  groups.value = [];
+  sessions.value = [];
+  quickCommands.value = [];
+  multiExecEnabled.value = false;
+  focusedPane.value = 0;
+  showSessionModal.value = false;
+  editingSession.value = null;
+  cloningSession.value = null;
+  defaultSessionGroupId.value = null;
+  showQuickConnect.value = false;
+  showImportExport.value = false;
+  showAudit.value = false;
+  showSettings.value = false;
+  showAccount.value = false;
+  showHelp.value = false;
+  dialogState.value = null;
+  bannerError.value = '';
+  currentUser.value = null;
+}
+
 async function onAuthenticated(user: AuthUser) {
   initialized.value = true;
+  bootstrapError.value = '';
   currentUser.value = user;
-  await loadInventory();
+  if (!require2FA.value || user.totp_enabled) {
+    await loadInventory();
+  }
+}
+
+async function onUserUpdated(user: AuthUser) {
+  const became2FAEnabled = !currentUser.value?.totp_enabled && user.totp_enabled;
+  currentUser.value = user;
+  if (became2FAEnabled && require2FA.value) {
+    bannerError.value = '';
+    await loadInventory();
+  }
 }
 
 async function handleLogout() {
@@ -252,8 +289,7 @@ async function handleLogout() {
   } catch {
     // ignore
   }
-  openTabs.value = [];
-  currentUser.value = null;
+  clearAuthenticatedSessionState();
 }
 
 function openNewSessionModal(groupId: number | null = null) {
@@ -693,11 +729,18 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  setUnauthorizedHandler(() => {
+    if (currentUser.value) {
+      clearAuthenticatedSessionState();
+      bootstrapError.value = '登录状态已过期，请重新登录';
+    }
+  });
   void bootstrap();
   window.addEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 
 onBeforeUnmount(() => {
+  setUnauthorizedHandler(null);
   window.removeEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 </script>

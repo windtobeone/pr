@@ -23,6 +23,19 @@ export class ApiError extends Error {
 
 const REQUEST_TIMEOUT_MS = 15000;
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+const AUTH_CREDENTIAL_CHECK_PATHS = new Set([
+  '/api/v1/auth/login',
+  '/api/v1/auth/login/totp',
+  '/api/v1/auth/password',
+  '/api/v1/auth/2fa/disable',
+]);
+
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined),
@@ -66,6 +79,10 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQU
     const code = String(data.code || 'HTTP_ERROR');
     if (resp.status === 429 || code === 'RATE_LIMITED') {
       throw new ApiError(429, 'RATE_LIMITED', '请求过于频繁或账号已被临时限制，请稍后再试');
+    }
+    if (resp.status === 401 && !AUTH_CREDENTIAL_CHECK_PATHS.has(path)) {
+      unauthorizedHandler?.();
+      throw new ApiError(401, code, '登录状态已过期，请重新登录');
     }
     if (resp.status >= 502 && resp.status <= 504 && !data.error) {
       throw new ApiError(resp.status, 'GATEWAY_UNAVAILABLE', '网关或内网隧道暂不可达，请稍后再试');
@@ -198,6 +215,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ items }),
     });
+  },
+  deleteKnownHost(hostPort: string): Promise<{ status: string }> {
+    const params = new URLSearchParams({ host_port: hostPort });
+    return request(`/api/v1/ssh/known-hosts?${params.toString()}`, { method: 'DELETE' });
   },
 
   listCommands(): Promise<{ commands: QuickCommand[] }> {

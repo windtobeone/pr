@@ -7,19 +7,27 @@
       </div>
 
       <div class="modal-body">
-        <div style="display: flex; align-items: center; gap: 8px">
-          <select v-model="actionFilter" class="input-field" style="width: 240px; height: 30px; line-height: 28px" @change="loadLogs">
-            <option value="">全部事件</option>
-            <option value="terminal_connect">终端连接 (terminal_connect)</option>
-            <option value="auth_login">登录成功 (auth_login)</option>
-            <option value="auth_login_failed">登录失败 (auth_login_failed)</option>
-            <option value="auth_2fa_enabled">启用 2FA</option>
-            <option value="session_create">新建会话</option>
-            <option value="session_update">修改会话</option>
-            <option value="session_delete">删除会话</option>
-            <option value="session_import">批量导入</option>
-          </select>
-          <button class="btn btn-sm" @click="loadLogs">刷新</button>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+          <div style="display: flex; align-items: center; gap: 8px">
+            <select v-model="actionFilter" class="input-field" style="width: 240px; height: 30px; line-height: 28px" @change="onFilterChange">
+              <option value="">全部事件</option>
+              <option value="terminal_connect">终端连接 (terminal_connect)</option>
+              <option value="auth_login">登录成功 (auth_login)</option>
+              <option value="auth_login_failed">登录失败 (auth_login_failed)</option>
+              <option value="auth_2fa_enabled">启用 2FA</option>
+              <option value="session_create">新建会话</option>
+              <option value="session_update">修改会话</option>
+              <option value="session_delete">删除会话</option>
+              <option value="session_import">批量导入</option>
+              <option value="ssh_host_key_reset">重置 SSH 指纹</option>
+            </select>
+            <button class="btn btn-sm" @click="loadLogs">刷新</button>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary)">
+            <span>第 {{ currentPage }} / {{ totalPages }} 页</span>
+            <button class="btn btn-sm" :disabled="offset <= 0" @click="prevPage">上一页</button>
+            <button class="btn btn-sm" :disabled="offset + PAGE_SIZE >= total" @click="nextPage">下一页</button>
+          </div>
         </div>
 
         <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
@@ -92,13 +100,22 @@ defineEmits<{
   (e: 'close'): void;
 }>();
 
+const PAGE_SIZE = 50;
+
 const logs = ref<AuditLog[]>([]);
 const total = ref(0);
+const offset = ref(0);
 const actionFilter = ref('');
 const errorMsg = ref('');
 const transcriptLog = ref<AuditLog | null>(null);
 const transcriptContent = ref('');
 const showRawTranscript = ref(false);
+
+let logsReqSeq = 0;
+let transcriptReqSeq = 0;
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
+const currentPage = computed(() => Math.floor(offset.value / PAGE_SIZE) + 1);
 
 const displayedTranscript = computed(() => {
   if (!transcriptContent.value) return '';
@@ -110,23 +127,46 @@ function formatTime(iso: string): string {
 }
 
 async function loadLogs() {
+  const reqId = ++logsReqSeq;
   errorMsg.value = '';
   try {
-    const res = await api.listAuditLogs(100, 0, actionFilter.value);
+    const res = await api.listAuditLogs(PAGE_SIZE, offset.value, actionFilter.value);
+    if (reqId !== logsReqSeq) return;
     logs.value = res.logs;
     total.value = res.total;
   } catch (err) {
+    if (reqId !== logsReqSeq) return;
     errorMsg.value = err instanceof ApiError ? err.message : '加载审计日志失败';
   }
 }
 
+function onFilterChange() {
+  offset.value = 0;
+  void loadLogs();
+}
+
+function prevPage() {
+  if (offset.value <= 0) return;
+  offset.value = Math.max(0, offset.value - PAGE_SIZE);
+  void loadLogs();
+}
+
+function nextPage() {
+  if (offset.value + PAGE_SIZE >= total.value) return;
+  offset.value += PAGE_SIZE;
+  void loadLogs();
+}
+
 async function viewTranscript(log: AuditLog) {
+  const reqId = ++transcriptReqSeq;
   transcriptLog.value = log;
   transcriptContent.value = '加载中...';
   try {
     const res = await api.getTranscript(log.id);
+    if (reqId !== transcriptReqSeq) return;
     transcriptContent.value = res.content;
   } catch (err) {
+    if (reqId !== transcriptReqSeq) return;
     transcriptContent.value = err instanceof ApiError ? err.message : '加载转录失败';
   }
 }

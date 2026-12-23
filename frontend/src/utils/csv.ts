@@ -35,11 +35,19 @@ export function buildGroupPathMap(groups: SessionGroup[]): Map<number, string> {
   return cache;
 }
 
-function escapeCSVCell(val: string): string {
-  if (/[",\r\n]/.test(val)) {
-    return `"${val.replace(/"/g, '""')}"`;
+function neutralizeCSVFormula(val: string): string {
+  if (/^[=+\-@\t\r]/.test(val)) {
+    return `'${val}`;
   }
   return val;
+}
+
+function escapeCSVCell(val: string): string {
+  const safe = neutralizeCSVFormula(val);
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 
 export function exportSessionsToCSV(groups: SessionGroup[], sessions: DeviceSession[]): string {
