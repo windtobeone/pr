@@ -51,7 +51,7 @@ func TestPasswordHashAndVerify(t *testing.T) {
 
 func TestJWTIssueAndParse(t *testing.T) {
 	secret := []byte("0123456789abcdef0123456789abcdef")
-	tok, err := IssueJWT(secret, 42, "admin", TokenTypeSession, time.Minute)
+	tok, err := IssueJWT(secret, 42, "admin", TokenTypeSession, 3, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestJWTIssueAndParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseJWT failed: %v", err)
 	}
-	if claims.UserID != 42 || claims.Username != "admin" {
+	if claims.UserID != 42 || claims.Username != "admin" || claims.TokenVersion != 3 {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 	if _, err := ParseJWT(secret, tok, TokenTypeChallenge); err == nil {

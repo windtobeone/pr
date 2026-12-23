@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,121 @@ func TestGBKEncodingHelpers(t *testing.T) {
 	roundTrip := DecodeFromDevice("gbk", gbkBytes)
 	if string(roundTrip) != string(utf8Sample) {
 		t.Fatalf("got %q, want %q", string(roundTrip), string(utf8Sample))
+	}
+}
+
+type mockHostKeyVerifier struct {
+	pinned map[string]string
+}
+
+func (m *mockHostKeyVerifier) VerifyHostKey(hostPort, keyType, fingerprint string) error {
+	if prev, ok := m.pinned[hostPort]; ok {
+		if prev != fingerprint {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}
+	m.pinned[hostPort] = fingerprint
+	return nil
+}
+
+func TestSSHHostKeyTOFU(t *testing.T) {
+	verifier := &mockHostKeyVerifier{pinned: make(map[string]string)}
+
+	startServer := func() (int, func()) {
+		privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostSigner, err := ssh.NewSignerFromKey(privKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srvCfg := &ssh.ServerConfig{NoClientAuth: true}
+		srvCfg.AddHostKey(hostSigner)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+					if err != nil {
+						return
+					}
+					go ssh.DiscardRequests(reqs)
+					for chReq := range chans {
+						ch, chReqs, err := chReq.Accept()
+						if err != nil {
+							continue
+						}
+						go func(in <-chan *ssh.Request) {
+							for r := range in {
+								if r.WantReply {
+									_ = r.Reply(true, nil)
+								}
+							}
+						}(chReqs)
+						go func() {
+							defer ch.Close()
+							_, _ = io.Copy(io.Discard, ch)
+						}()
+					}
+				}(conn)
+			}
+		}()
+		return ln.Addr().(*net.TCPAddr).Port, func() { _ = ln.Close() }
+	}
+
+	port, stop1 := startServer()
+	sc1, err := DialSSH(ConnectionSpec{
+		Protocol:        "ssh",
+		Host:            "127.0.0.1",
+		Port:            port,
+		Username:        "netops",
+		AuthType:        "interactive",
+		HostKeyVerifier: verifier,
+	}, 80, 24)
+	if err != nil {
+		stop1()
+		t.Fatalf("first TOFU DialSSH failed: %v", err)
+	}
+	_ = sc1.Close()
+
+	// Same host key on reconnect must succeed.
+	sc2, err := DialSSH(ConnectionSpec{
+		Protocol:        "ssh",
+		Host:            "127.0.0.1",
+		Port:            port,
+		Username:        "netops",
+		AuthType:        "interactive",
+		HostKeyVerifier: verifier,
+	}, 80, 24)
+	if err != nil {
+		stop1()
+		t.Fatalf("second TOFU DialSSH with same key failed: %v", err)
+	}
+	_ = sc2.Close()
+	stop1()
+
+	port2, stop2 := startServer()
+	defer stop2()
+	verifier.pinned[net.JoinHostPort("127.0.0.1", strconv.Itoa(port2))] = "SHA256:mismatched"
+	if _, err := DialSSH(ConnectionSpec{
+		Protocol:        "ssh",
+		Host:            "127.0.0.1",
+		Port:            port2,
+		Username:        "netops",
+		AuthType:        "interactive",
+		HostKeyVerifier: verifier,
+	}, 80, 24); err == nil {
+		t.Fatal("expected TOFU mismatch to reject SSH connection")
 	}
 }
 

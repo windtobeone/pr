@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -105,7 +106,9 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	var termConn terminal.TerminalConn
 	switch ticket.Spec.Protocol {
 	case "ssh":
-		termConn, err = terminal.DialSSH(ticket.Spec, cols, rows)
+		spec := ticket.Spec
+		spec.HostKeyVerifier = &dbHostKeyVerifier{store: s.store}
+		termConn, err = terminal.DialSSH(spec, cols, rows)
 	case "telnet":
 		termConn, err = terminal.DialTelnet(ticket.Spec, cols, rows)
 	default:
@@ -134,7 +137,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	defer termConn.Close()
 
 	startedAt := time.Now().UTC()
-	auditID, err := s.store.CreateAuditLog(&db.AuditLog{
+	auditID, auditErr := s.store.CreateAuditLog(&db.AuditLog{
 		UserID:   &u.ID,
 		Username: u.Username,
 		Action:   "terminal_connect",
@@ -142,18 +145,23 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		ClientIP: s.clientIP(r),
 		Detail:   "Session connected",
 	})
+	if auditErr != nil {
+		log.Printf("audit log create failed for %s: %v", ticket.Target, auditErr)
+	}
 
 	var transcriptFile *os.File
 	var transcriptName string
 	var transcriptWritten int64
-	if err == nil && auditID > 0 {
+	if auditErr == nil && auditID > 0 {
 		transcriptName = fmt.Sprintf("session_%d.log", auditID)
 		f, fErr := os.OpenFile(
 			filepath.Join(s.cfg.DataDir, "transcripts", transcriptName),
 			os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
 			0o600,
 		)
-		if fErr == nil {
+		if fErr != nil {
+			log.Printf("open transcript file %s failed: %v", transcriptName, fErr)
+		} else {
 			transcriptFile = f
 		}
 	}
@@ -163,7 +171,9 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		}
 		if auditID > 0 {
 			durMs := time.Since(startedAt).Milliseconds()
-			_ = s.store.UpdateAuditTranscript(auditID, transcriptName, durMs, fmt.Sprintf("Disconnected (%d ms, %d bytes output)", durMs, transcriptWritten))
+			if uErr := s.store.UpdateAuditTranscript(auditID, transcriptName, durMs, fmt.Sprintf("Disconnected (%d ms, %d bytes output)", durMs, transcriptWritten)); uErr != nil {
+				log.Printf("update audit transcript %d failed: %v", auditID, uErr)
+			}
 		}
 	}()
 
@@ -267,5 +277,24 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	<-done
+}
+
+type dbHostKeyVerifier struct {
+	store *db.Store
+}
+
+func (v *dbHostKeyVerifier) VerifyHostKey(hostPort, keyType, fingerprint string) error {
+	existing, err := v.store.GetKnownHost(hostPort)
+	if errors.Is(err, db.ErrNotFound) {
+		return v.store.PinKnownHost(hostPort, fingerprint, keyType)
+	}
+	if err != nil {
+		return fmt.Errorf("verify ssh host key: %w", err)
+	}
+	if existing.Fingerprint != fingerprint {
+		return fmt.Errorf("SSH 主机指纹变更 (%s: 期望 %s, 实际 %s)；如确认更换了设备，请在编辑会话中重置主机指纹后重试", hostPort, existing.Fingerprint, fingerprint)
+	}
+	_ = v.store.PinKnownHost(hostPort, fingerprint, keyType)
+	return nil
 }
 

@@ -48,9 +48,20 @@ CREATE TABLE IF NOT EXISTS users (
 	username TEXT UNIQUE NOT NULL,
 	password_hash TEXT NOT NULL,
 	totp_secret_enc TEXT NOT NULL DEFAULT '',
+	pending_totp_secret_enc TEXT NOT NULL DEFAULT '',
 	totp_enabled INTEGER NOT NULL DEFAULT 0,
+	last_totp_step INTEGER NOT NULL DEFAULT 0,
+	token_version INTEGER NOT NULL DEFAULT 1,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ssh_known_hosts (
+	host_port TEXT PRIMARY KEY,
+	fingerprint TEXT NOT NULL,
+	key_type TEXT NOT NULL,
+	first_seen DATETIME NOT NULL,
+	last_seen DATETIME NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS session_groups (
@@ -115,7 +126,42 @@ CREATE TABLE IF NOT EXISTS app_meta (
 	if _, err := s.DB.Exec(schema); err != nil {
 		return err
 	}
+	if err := s.ensureUserColumn("pending_totp_secret_enc", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureUserColumn("last_totp_step", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureUserColumn("token_version", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return err
+	}
 	return s.seedDefaultQuickCommands()
+}
+
+func (s *Store) ensureUserColumn(name, decl string) error {
+	rows, err := s.DB.Query(`PRAGMA table_info(users)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var colName, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if colName == name {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(fmt.Sprintf(`ALTER TABLE users ADD COLUMN %s %s`, name, decl))
+	return err
 }
 
 func (s *Store) seedDefaultQuickCommands() error {

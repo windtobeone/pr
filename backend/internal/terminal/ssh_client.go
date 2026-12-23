@@ -38,10 +38,20 @@ func DialSSH(spec ConnectionSpec, cols, rows int) (*SSHClient, error) {
 		return nil, err
 	}
 
+	hostPort := net.JoinHostPort(spec.Host, fmt.Sprintf("%d", port))
+	hostKeyCb := ssh.InsecureIgnoreHostKey()
+	if spec.HostKeyVerifier != nil {
+		verifier := spec.HostKeyVerifier
+		hostKeyCb = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			fp := ssh.FingerprintSHA256(key)
+			return verifier.VerifyHostKey(hostPort, key.Type(), fp)
+		}
+	}
+
 	cfg := &ssh.ClientConfig{
 		User:            spec.Username,
 		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCb,
 		Timeout:         15 * time.Second,
 	}
 
@@ -189,6 +199,11 @@ func buildSSHAuthMethods(spec ConnectionSpec) ([]ssh.AuthMethod, error) {
 
 	if len(methods) == 0 {
 		methods = append(methods, ssh.Password(""))
+		if spec.AuthType == "interactive" {
+			methods = append(methods, ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+				return make([]string, len(questions)), nil
+			}))
+		}
 	}
 	return methods, nil
 }

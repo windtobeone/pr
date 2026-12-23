@@ -13,6 +13,11 @@ var (
 	ErrTicketForbidden = errors.New("terminal ticket does not belong to current user")
 )
 
+// HostKeyVerifier checks or pins a remote SSH host key fingerprint (TOFU).
+type HostKeyVerifier interface {
+	VerifyHostKey(hostPort string, keyType string, fingerprint string) error
+}
+
 // ConnectionSpec describes all parameters required to open an SSH or Telnet session.
 type ConnectionSpec struct {
 	SessionID       *int64
@@ -28,6 +33,7 @@ type ConnectionSpec struct {
 	LegacySSH       bool
 	Encoding        string // "utf-8" or "gbk"
 	TelnetAutoLogin bool
+	HostKeyVerifier HostKeyVerifier
 }
 
 // TerminalConn is the unified interface for an active SSH or Telnet interactive stream.

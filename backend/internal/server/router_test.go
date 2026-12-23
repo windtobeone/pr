@@ -404,3 +404,167 @@ func TestFullWorkflowAuth2FASessionsWSAndAudit(t *testing.T) {
 	}
 }
 
+func TestSecurityControlsAndStaticServing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("APP_MASTER_KEY", "test-master-key-0123456789abcdef")
+	t.Setenv("JWT_SECRET", "test-jwt-secret-0123456789abcdef")
+	t.Setenv("REQUIRE_2FA", "true")
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1,::1,10.0.0.0/8")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	store, err := db.Open(cfg.DataDir)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+
+	srv, err := New(cfg, store)
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// 1. Setup user; verify REQUIRE_2FA blocks /api/v1/sessions until 2FA is enabled.
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/setup", map[string]string{
+		"username": "secadmin",
+		"password": "Password123!",
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("setup code=%d", code)
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("expected 403 when REQUIRE_2FA=true and 2FA off, got %d", code)
+	}
+
+	// 2. Enable 2FA and verify repeated /2fa/setup returns 409 Conflict without clobbering active 2FA.
+	var totpSetup struct {
+		Secret string `json:"secret"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/2fa/setup", nil, &totpSetup); code != http.StatusOK {
+		t.Fatalf("2fa setup code=%d", code)
+	}
+	totpCode, _ := crypto.GenerateTOTPCode(totpSetup.Secret, time.Now().UTC())
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/2fa/enable", map[string]string{"code": totpCode}, nil); code != http.StatusOK {
+		t.Fatalf("2fa enable code=%d", code)
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/2fa/setup", nil, nil); code != http.StatusConflict {
+		t.Fatalf("expected 409 on 2fa/setup while enabled, got %d", code)
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions", nil, nil); code != http.StatusOK {
+		t.Fatalf("expected 200 after enabling 2FA, got %d", code)
+	}
+
+	// 3. Stale session cookie must be invalidated when password changes (token_version rotation).
+	u, _ := url.Parse(ts.URL)
+	oldCookies := client.Jar.Cookies(u)
+	var staleCookie string
+	for _, c := range oldCookies {
+		if c.Name == sessionCookieName {
+			staleCookie = c.String()
+		}
+	}
+	if staleCookie == "" {
+		t.Fatal("expected session cookie")
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/password", map[string]string{
+		"current_password": "Password123!",
+		"new_password":     "Password456!",
+	}, nil); code != http.StatusOK {
+		t.Fatalf("password change code=%d", code)
+	}
+	// Current client gets rotated cookie and remains authenticated.
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions", nil, nil); code != http.StatusOK {
+		t.Fatalf("expected refreshed client to remain authenticated, got %d", code)
+	}
+	// Old cookie must be rejected with 401.
+	staleReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/sessions", nil)
+	staleReq.Header.Set("Cookie", staleCookie)
+	staleResp, err := (&http.Client{}).Do(staleReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = staleResp.Body.Close()
+	if staleResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected stale cookie to return 401 after password change, got %d", staleResp.StatusCode)
+	}
+
+	// 4. TOTP replay protection: same code cannot be used twice for login/totp.
+	var loginChallenge struct {
+		ChallengeToken string `json:"challenge_token"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login", map[string]string{
+		"username": "secadmin",
+		"password": "Password456!",
+	}, &loginChallenge); code != http.StatusOK {
+		t.Fatalf("login code=%d", code)
+	}
+	otp, _ := crypto.GenerateTOTPCode(totpSetup.Secret, time.Now().UTC())
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login/totp", map[string]string{
+		"challenge_token": loginChallenge.ChallengeToken,
+		"code":            otp,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("first login/totp code=%d", code)
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/login/totp", map[string]string{
+		"challenge_token": loginChallenge.ChallengeToken,
+		"code":            otp,
+	}, nil); code != http.StatusUnauthorized {
+		t.Fatalf("expected replayed login/totp to fail with 401, got %d", code)
+	}
+
+	// 5. Right-to-left X-Forwarded-For proxy stripping & spoof protection.
+	reqProxy := &http.Request{
+		RemoteAddr: "127.0.0.1:43210",
+		Header: http.Header{
+			"X-Forwarded-For": []string{"evil-not-ip, 9.9.9.9, 203.0.113.42, 10.1.2.3"},
+		},
+	}
+	if got := srv.clientIP(reqProxy); got != "203.0.113.42" {
+		t.Fatalf("expected rightmost untrusted IP 203.0.113.42, got %q", got)
+	}
+
+	// 6. Static security headers, Cache-Control, and 404 on sensitive/missing asset paths.
+	for _, blocked := range []string{"/.env", "/.git/HEAD", "/assets/nonexistent.js", "/backup.sql"} {
+		resp, err := http.Get(ts.URL + blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for %s, got %d", blocked, resp.StatusCode)
+		}
+	}
+	rootResp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rootResp.Body.Close()
+	if rootResp.Header.Get("Content-Security-Policy") == "" {
+		t.Fatal("expected Content-Security-Policy header on root response")
+	}
+	if !strings.Contains(rootResp.Header.Get("Cache-Control"), "no-cache") {
+		t.Fatalf("expected no-cache Cache-Control on /, got %q", rootResp.Header.Get("Cache-Control"))
+	}
+
+	// 7. Known-host management endpoint.
+	if err := store.PinKnownHost("192.168.10.1:22", "SHA256:testfp", "ssh-ed25519"); err != nil {
+		t.Fatal(err)
+	}
+	var khResp struct {
+		KnownHosts []db.SSHKnownHost `json:"known_hosts"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/ssh/known-hosts", nil, &khResp); code != http.StatusOK || len(khResp.KnownHosts) != 1 {
+		t.Fatalf("unexpected known_hosts response code=%d len=%d", code, len(khResp.KnownHosts))
+	}
+	if code := doJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/ssh/known-hosts?host_port=192.168.10.1:22", nil, nil); code != http.StatusOK {
+		t.Fatalf("delete known host code=%d", code)
+	}
+}
+

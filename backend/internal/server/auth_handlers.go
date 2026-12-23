@@ -85,7 +85,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, 24*time.Hour)
+	token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, u.TokenVersion, 24*time.Hour)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to issue session token")
 		return
@@ -141,7 +141,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if u.TOTPEnabled {
-		challenge, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeChallenge, 5*time.Minute)
+		challenge, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeChallenge, u.TokenVersion, 5*time.Minute)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to issue 2FA challenge")
 			return
@@ -154,7 +154,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.limiter.reset(ip)
-	token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, 24*time.Hour)
+	token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, u.TokenVersion, 24*time.Hour)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to issue session token")
 		return
@@ -201,27 +201,29 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || !u.TOTPEnabled {
+	if err != nil || !u.TOTPEnabled || claims.TokenVersion != u.TokenVersion {
 		writeError(w, http.StatusUnauthorized, "INVALID_CHALLENGE", "User or 2FA state invalid")
 		return
 	}
 
 	secret, err := crypto.DecryptString(s.cfg.MasterKey, u.TOTPSecretEnc)
-	if err != nil || !crypto.VerifyTOTP(secret, req.Code, time.Now().UTC()) {
+	step, ok := crypto.VerifyTOTPWithStep(secret, req.Code, time.Now().UTC())
+	if err != nil || !ok || step <= u.LastTOTPStep {
 		s.limiter.recordFailure(ip)
 		_, _ = s.store.CreateAuditLog(&db.AuditLog{
 			UserID:   &u.ID,
 			Username: u.Username,
 			Action:   "auth_login_failed",
 			ClientIP: ip,
-			Detail:   "Invalid TOTP code",
+			Detail:   "Invalid or replayed TOTP code",
 		})
-		writeError(w, http.StatusUnauthorized, "INVALID_TOTP", "Invalid 2FA verification code")
+		writeError(w, http.StatusUnauthorized, "INVALID_TOTP", "Invalid or already used 2FA verification code")
 		return
 	}
 
+	_ = s.store.UpdateUserLastTOTPStep(u.ID, step)
 	s.limiter.reset(ip)
-	token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, 24*time.Hour)
+	token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, u.TokenVersion, 24*time.Hour)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", "Failed to issue session token")
 		return
@@ -288,9 +290,14 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "HASH_ERROR", "Failed to hash new password")
 		return
 	}
-	if err := s.store.UpdateUserPassword(u.ID, newHash); err != nil {
+	newVer, err := s.store.UpdateUserPassword(u.ID, newHash)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update password")
 		return
+	}
+
+	if token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, newVer, 24*time.Hour); err == nil {
+		s.setSessionCookie(w, r, token)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -298,6 +305,16 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handle2FASetup(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	dbUser, err := s.store.GetUserByID(u.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load user")
+		return
+	}
+	if dbUser.TOTPEnabled {
+		writeError(w, http.StatusConflict, "TWO_FA_ALREADY_ENABLED", "2FA is already enabled; disable it before generating a new secret")
+		return
+	}
+
 	secret, err := crypto.GenerateTOTPSecret()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "TOTP_ERROR", "Failed to generate TOTP secret")
@@ -308,7 +325,7 @@ func (s *Server) handle2FASetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "CRYPTO_ERROR", "Failed to encrypt TOTP secret")
 		return
 	}
-	if err := s.store.SetUserTOTPSecret(u.ID, enc); err != nil {
+	if err := s.store.SetUserPendingTOTPSecret(u.ID, enc); err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to save pending TOTP secret")
 		return
 	}
@@ -334,11 +351,15 @@ func (s *Server) handle2FAEnable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load user")
 		return
 	}
-	if dbUser.TOTPSecretEnc == "" {
+	if dbUser.TOTPEnabled {
+		writeError(w, http.StatusConflict, "TWO_FA_ALREADY_ENABLED", "2FA is already enabled")
+		return
+	}
+	if dbUser.PendingTOTPSecretEnc == "" {
 		writeError(w, http.StatusBadRequest, "TOTP_NOT_SETUP", "Call 2FA setup first")
 		return
 	}
-	secret, err := crypto.DecryptString(s.cfg.MasterKey, dbUser.TOTPSecretEnc)
+	secret, err := crypto.DecryptString(s.cfg.MasterKey, dbUser.PendingTOTPSecretEnc)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "CRYPTO_ERROR", "Failed to decrypt TOTP secret")
 		return
@@ -348,9 +369,13 @@ func (s *Server) handle2FAEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.SetUserTOTPEnabled(u.ID, true); err != nil {
+	newVer, err := s.store.EnableUser2FA(u.ID, dbUser.PendingTOTPSecretEnc)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to enable 2FA")
 		return
+	}
+	if token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, newVer, 24*time.Hour); err == nil {
+		s.setSessionCookie(w, r, token)
 	}
 	_, _ = s.store.CreateAuditLog(&db.AuditLog{
 		UserID:   &u.ID,
@@ -388,15 +413,20 @@ func (s *Server) handle2FADisable(w http.ResponseWriter, r *http.Request) {
 	}
 	if dbUser.TOTPEnabled {
 		secret, err := crypto.DecryptString(s.cfg.MasterKey, dbUser.TOTPSecretEnc)
-		if err != nil || !crypto.VerifyTOTP(secret, req.Code, time.Now().UTC()) {
-			writeError(w, http.StatusBadRequest, "INVALID_TOTP", "Verification code is invalid")
+		step, ok := crypto.VerifyTOTPWithStep(secret, req.Code, time.Now().UTC())
+		if err != nil || !ok || step <= dbUser.LastTOTPStep {
+			writeError(w, http.StatusBadRequest, "INVALID_TOTP", "Verification code is invalid or already used")
 			return
 		}
 	}
 
-	if err := s.store.SetUserTOTPEnabled(u.ID, false); err != nil {
+	newVer, err := s.store.DisableUser2FA(u.ID)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to disable 2FA")
 		return
+	}
+	if token, err := crypto.IssueJWT(s.cfg.JWTSecret, u.ID, u.Username, crypto.TokenTypeSession, newVer, 24*time.Hour); err == nil {
+		s.setSessionCookie(w, r, token)
 	}
 	_, _ = s.store.CreateAuditLog(&db.AuditLog{
 		UserID:   &u.ID,

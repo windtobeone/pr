@@ -675,3 +675,39 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleListKnownHosts(w http.ResponseWriter, r *http.Request) {
+	hosts, err := s.store.ListKnownHosts()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to list SSH known hosts")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"known_hosts": hosts})
+}
+
+func (s *Server) handleDeleteKnownHost(w http.ResponseWriter, r *http.Request) {
+	hostPort := strings.TrimSpace(r.URL.Query().Get("host_port"))
+	if hostPort == "" {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "host_port query parameter is required")
+		return
+	}
+	err := s.store.DeleteKnownHost(hostPort)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Known host fingerprint not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to remove SSH known host")
+		return
+	}
+	u := currentUser(r)
+	_, _ = s.store.CreateAuditLog(&db.AuditLog{
+		UserID:   &u.ID,
+		Username: u.Username,
+		Action:   "ssh_host_key_reset",
+		Target:   hostPort,
+		ClientIP: s.clientIP(r),
+		Detail:   "Cleared pinned SSH host key fingerprint",
+	})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+

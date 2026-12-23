@@ -28,9 +28,10 @@ const (
 
 // Claims represents JWT claims for either an authenticated session or a 2FA challenge.
 type Claims struct {
-	UserID    int64  `json:"uid"`
-	Username  string `json:"usr"`
-	TokenType string `json:"typ"`
+	UserID       int64  `json:"uid"`
+	Username     string `json:"usr"`
+	TokenType    string `json:"typ"`
+	TokenVersion int    `json:"ver,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -98,12 +99,13 @@ func DecryptString(key [32]byte, encoded string) (string, error) {
 }
 
 // IssueJWT creates a signed HS256 JWT token for session or 2FA challenge.
-func IssueJWT(secret []byte, userID int64, username, tokenType string, ttl time.Duration) (string, error) {
+func IssueJWT(secret []byte, userID int64, username, tokenType string, tokenVersion int, ttl time.Duration) (string, error) {
 	now := time.Now().UTC()
 	claims := Claims{
-		UserID:    userID,
-		Username:  username,
-		TokenType: tokenType,
+		UserID:       userID,
+		Username:     username,
+		TokenType:    tokenType,
+		TokenVersion: tokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
@@ -165,23 +167,30 @@ func GenerateTOTPCode(secret string, now time.Time) (string, error) {
 
 // VerifyTOTP validates a 6-digit RFC 6238 TOTP code at the given time with +/-1 step skew.
 func VerifyTOTP(secret, code string, now time.Time) bool {
+	_, ok := VerifyTOTPWithStep(secret, code, now)
+	return ok
+}
+
+// VerifyTOTPWithStep validates a 6-digit RFC 6238 TOTP code and returns the matched 30s time step.
+func VerifyTOTPWithStep(secret, code string, now time.Time) (int64, bool) {
 	cleanCode := strings.TrimSpace(code)
 	if len(cleanCode) != 6 {
-		return false
+		return 0, false
 	}
 	normSecret := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(normSecret)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	counter := now.UTC().Unix() / 30
 	for delta := int64(-1); delta <= 1; delta++ {
-		expected := computeHOTP(key, uint64(counter+delta))
+		step := counter + delta
+		expected := computeHOTP(key, uint64(step))
 		if subtle.ConstantTimeCompare([]byte(cleanCode), []byte(expected)) == 1 {
-			return true
+			return step, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 func computeHOTP(key []byte, counter uint64) string {
