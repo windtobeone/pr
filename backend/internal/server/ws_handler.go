@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"netops-bastion/internal/db"
@@ -107,8 +108,43 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	switch ticket.Spec.Protocol {
 	case "ssh":
 		spec := ticket.Spec
+		prompter := newWSPrompter(ws, sendJSON, sendBinary, cols, rows)
 		spec.HostKeyVerifier = &dbHostKeyVerifier{store: s.store}
-		termConn, err = terminal.DialSSH(spec, cols, rows)
+		spec.InteractivePrompt = prompter.Prompt
+
+		if spec.AuthType == "interactive" {
+			spec.Password = ""
+		}
+
+		if strings.TrimSpace(spec.Username) == "" {
+			for {
+				uname, pErr := prompter.Prompt("login as: ", true)
+				if pErr != nil {
+					err = pErr
+					break
+				}
+				uname = strings.TrimSpace(uname)
+				if uname != "" {
+					spec.Username = uname
+					break
+				}
+			}
+		}
+
+		if err == nil && spec.AuthType != "private_key" && spec.Password == "" {
+			pwPrompt := fmt.Sprintf("%s@%s's password: ", spec.Username, spec.Host)
+			pw, pErr := prompter.Prompt(pwPrompt, false)
+			if pErr != nil {
+				err = pErr
+			} else {
+				spec.Password = pw
+			}
+		}
+
+		if err == nil {
+			cols, rows = prompter.cols, prompter.rows
+			termConn, err = terminal.DialSSH(spec, cols, rows)
+		}
 	case "telnet":
 		termConn, err = terminal.DialTelnet(ticket.Spec, cols, rows)
 	default:
@@ -296,5 +332,147 @@ func (v *dbHostKeyVerifier) VerifyHostKey(hostPort, keyType, fingerprint string)
 	}
 	_ = v.store.PinKnownHost(hostPort, fingerprint, keyType)
 	return nil
+}
+
+type wsPrompter struct {
+	ws         *websocket.Conn
+	sendJSON   func(any) error
+	sendBinary func([]byte) error
+	cols       int
+	rows       int
+	pending    []byte
+	lastWasCR  bool
+}
+
+func newWSPrompter(
+	ws *websocket.Conn,
+	sendJSON func(any) error,
+	sendBinary func([]byte) error,
+	cols, rows int,
+) *wsPrompter {
+	return &wsPrompter{
+		ws:         ws,
+		sendJSON:   sendJSON,
+		sendBinary: sendBinary,
+		cols:       cols,
+		rows:       rows,
+	}
+}
+
+func (p *wsPrompter) Prompt(promptText string, echo bool) (string, error) {
+	if err := p.sendBinary([]byte(promptText)); err != nil {
+		return "", err
+	}
+
+	var buf []byte
+	escState := 0 // 0=normal, 1=saw ESC, 2=inside CSI
+
+	consumeChunk := func(chunk []byte) (done bool, line string, consumed int, err error) {
+		for i := 0; i < len(chunk); i++ {
+			b := chunk[i]
+			if escState == 1 {
+				if b == '[' {
+					escState = 2
+				} else {
+					escState = 0
+				}
+				continue
+			}
+			if escState == 2 {
+				if b >= 0x40 && b <= 0x7e {
+					escState = 0
+				}
+				continue
+			}
+
+			switch b {
+			case 0x1b:
+				escState = 1
+				p.lastWasCR = false
+			case 0x03: // Ctrl+C
+				_ = p.sendBinary([]byte("^C\r\n"))
+				return true, "", i + 1, errors.New("connection cancelled by user")
+			case '\r':
+				p.lastWasCR = true
+				_ = p.sendBinary([]byte("\r\n"))
+				nextIdx := i + 1
+				if nextIdx < len(chunk) && chunk[nextIdx] == '\n' {
+					nextIdx++
+					p.lastWasCR = false
+				}
+				return true, string(buf), nextIdx, nil
+			case '\n':
+				if p.lastWasCR {
+					p.lastWasCR = false
+					continue
+				}
+				_ = p.sendBinary([]byte("\r\n"))
+				return true, string(buf), i + 1, nil
+			case 0x7f, 0x08: // Backspace / DEL
+				p.lastWasCR = false
+				if len(buf) > 0 {
+					_, size := utf8.DecodeLastRune(buf)
+					if size <= 0 {
+						size = 1
+					}
+					buf = buf[:len(buf)-size]
+					if echo {
+						_ = p.sendBinary([]byte("\b \b"))
+					}
+				}
+			default:
+				p.lastWasCR = false
+				if b < 0x20 {
+					continue
+				}
+				buf = append(buf, b)
+				if echo {
+					_ = p.sendBinary([]byte{b})
+				}
+			}
+		}
+		return false, "", len(chunk), nil
+	}
+
+	for {
+		if len(p.pending) > 0 {
+			done, line, used, err := consumeChunk(p.pending)
+			p.pending = p.pending[used:]
+			if err != nil {
+				return "", err
+			}
+			if done {
+				return line, nil
+			}
+		}
+
+		_ = p.ws.SetReadDeadline(time.Now().Add(3 * time.Minute))
+		msgType, payload, rErr := p.ws.ReadMessage()
+		if rErr != nil {
+			return "", rErr
+		}
+		switch msgType {
+		case websocket.BinaryMessage:
+			if len(payload) > 0 {
+				p.pending = append(p.pending, payload...)
+			}
+		case websocket.TextMessage:
+			var ctrl wsClientMsg
+			if jErr := json.Unmarshal(payload, &ctrl); jErr != nil {
+				continue
+			}
+			switch ctrl.Type {
+			case "resize":
+				if ctrl.Cols > 0 {
+					p.cols = ctrl.Cols
+				}
+				if ctrl.Rows > 0 {
+					p.rows = ctrl.Rows
+				}
+			case "ping":
+				_ = p.sendJSON(map[string]string{"type": "pong"})
+			}
+		}
+	}
 }
 

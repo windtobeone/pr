@@ -335,3 +335,87 @@ func TestSSHHostKeyTOFU(t *testing.T) {
 	}
 }
 
+func TestSSHKeyboardInteractivePrompt(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		KeyboardInteractiveCallback: func(c ssh.ConnMetadata, client ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			answers, err := client(c.User(), "Device Auth", []string{"Verification Code: "}, []bool{false})
+			if err != nil || len(answers) != 1 || answers[0] != "654321" {
+				return nil, io.EOF
+			}
+			return nil, nil
+		},
+	}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, chans, reqs, err := ssh.NewServerConn(conn, srvCfg)
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		for chReq := range chans {
+			ch, chReqs, err := chReq.Accept()
+			if err != nil {
+				continue
+			}
+			go func(in <-chan *ssh.Request) {
+				for r := range in {
+					if r.WantReply {
+						_ = r.Reply(true, nil)
+					}
+					if r.Type == "shell" {
+						_, _ = ch.Write([]byte("H3C>"))
+					}
+				}
+			}(chReqs)
+		}
+	}()
+
+	prompted := false
+	sc, err := DialSSH(ConnectionSpec{
+		Protocol: "ssh",
+		Host:     "127.0.0.1",
+		Port:     ln.Addr().(*net.TCPAddr).Port,
+		Username: "netops",
+		AuthType: "interactive",
+		InteractivePrompt: func(prompt string, echo bool) (string, error) {
+			prompted = true
+			if echo {
+				t.Fatalf("expected echo=false for verification code prompt")
+			}
+			return "654321", nil
+		},
+	}, 80, 24)
+	if err != nil {
+		t.Fatalf("DialSSH keyboard-interactive failed: %v", err)
+	}
+	defer sc.Close()
+	if !prompted {
+		t.Fatal("expected InteractivePrompt callback to be invoked")
+	}
+
+	buf := make([]byte, 128)
+	n, err := sc.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "H3C>") {
+		t.Fatalf("expected H3C> prompt, got %q (err=%v)", string(buf[:n]), err)
+	}
+}
+

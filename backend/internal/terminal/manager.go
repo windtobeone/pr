@@ -18,22 +18,26 @@ type HostKeyVerifier interface {
 	VerifyHostKey(hostPort string, keyType string, fingerprint string) error
 }
 
+// InteractivePromptFunc asks the connected terminal user for input during SSH auth.
+type InteractivePromptFunc func(prompt string, echo bool) (string, error)
+
 // ConnectionSpec describes all parameters required to open an SSH or Telnet session.
 type ConnectionSpec struct {
-	SessionID       *int64
-	Name            string
-	Protocol        string // "ssh" or "telnet"
-	Host            string
-	Port            int
-	Username        string
-	AuthType        string // "password", "private_key", "interactive"
-	Password        string
-	PrivateKey      string
-	Passphrase      string
-	LegacySSH       bool
-	Encoding        string // "utf-8" or "gbk"
-	TelnetAutoLogin bool
-	HostKeyVerifier HostKeyVerifier
+	SessionID         *int64
+	Name              string
+	Protocol          string // "ssh" or "telnet"
+	Host              string
+	Port              int
+	Username          string
+	AuthType          string // "password", "private_key", "interactive"
+	Password          string
+	PrivateKey        string
+	Passphrase        string
+	LegacySSH         bool
+	Encoding          string // "utf-8" or "gbk"
+	TelnetAutoLogin   bool
+	HostKeyVerifier   HostKeyVerifier
+	InteractivePrompt InteractivePromptFunc
 }
 
 // TerminalConn is the unified interface for an active SSH or Telnet interactive stream.

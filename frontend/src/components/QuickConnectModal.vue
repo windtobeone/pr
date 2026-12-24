@@ -38,22 +38,22 @@
           </div>
 
           <div class="form-group">
-            <label>用户名</label>
-            <input v-model="form.username" class="input-field" placeholder="例如：root / admin" />
+            <label>用户名 (留空则连接时手输)</label>
+            <input v-model="form.username" class="input-field" placeholder="留空则在终端提示 login as:" />
           </div>
 
           <div class="form-group">
             <label>认证方式</label>
             <select v-model="form.auth_type" class="input-field">
-              <option value="password">密码</option>
+              <option value="password">密码 (留空则连接时提示)</option>
               <option v-if="form.protocol === 'ssh'" value="private_key">SSH 私钥</option>
-              <option value="interactive">交互式手输</option>
+              <option value="interactive">交互式手输 (每次提示账号密码)</option>
             </select>
           </div>
 
           <div v-if="form.auth_type !== 'private_key'" class="form-group full">
             <label>密码</label>
-            <input v-model="form.password" type="password" class="input-field" placeholder="输入密码（可选）" />
+            <input v-model="form.password" type="password" class="input-field" placeholder="留空则在连接终端时现场输入密码..." />
           </div>
 
           <template v-if="form.protocol === 'ssh' && form.auth_type === 'private_key'">

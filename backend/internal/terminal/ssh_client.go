@@ -1,9 +1,11 @@
 package terminal
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -177,6 +179,14 @@ func buildSSHAuthMethods(spec ConnectionSpec) ([]ssh.AuthMethod, error) {
 			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(spec.PrivateKey), []byte(spec.Passphrase))
 		} else {
 			signer, err = ssh.ParsePrivateKey([]byte(spec.PrivateKey))
+			var missingErr *ssh.PassphraseMissingError
+			if err != nil && errors.As(err, &missingErr) && spec.InteractivePrompt != nil {
+				passphrase, pErr := spec.InteractivePrompt("Enter passphrase for private key: ", false)
+				if pErr != nil {
+					return nil, pErr
+				}
+				signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(spec.PrivateKey), []byte(passphrase))
+			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("parse private key: %w", err)
@@ -186,26 +196,60 @@ func buildSSHAuthMethods(spec ConnectionSpec) ([]ssh.AuthMethod, error) {
 
 	if spec.Password != "" {
 		pw := spec.Password
+		usedPrefilledPW := false
 		methods = append(methods, ssh.Password(pw))
 		// Network switches frequently use keyboard-interactive even for password login.
 		methods = append(methods, ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+			if len(questions) == 0 {
+				return nil, nil
+			}
+			// Use pre-entered password once for standard single password prompt; otherwise prompt live.
+			if !usedPrefilledPW && len(questions) == 1 && !echos[0] {
+				usedPrefilledPW = true
+				return []string{pw}, nil
+			}
+			if spec.InteractivePrompt != nil {
+				return promptKeyboardInteractive(spec.InteractivePrompt, instruction, questions, echos)
+			}
 			answers := make([]string, len(questions))
 			for i := range questions {
 				answers[i] = pw
 			}
 			return answers, nil
 		}))
+	} else if spec.AuthType != "private_key" && spec.InteractivePrompt != nil {
+		methods = append(methods, ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+			if len(questions) == 0 {
+				return nil, nil
+			}
+			return promptKeyboardInteractive(spec.InteractivePrompt, instruction, questions, echos)
+		}))
 	}
 
 	if len(methods) == 0 {
 		methods = append(methods, ssh.Password(""))
-		if spec.AuthType == "interactive" {
-			methods = append(methods, ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
-				return make([]string, len(questions)), nil
-			}))
-		}
 	}
 	return methods, nil
+}
+
+func promptKeyboardInteractive(promptFn InteractivePromptFunc, instruction string, questions []string, echos []bool) ([]string, error) {
+	answers := make([]string, len(questions))
+	for i, q := range questions {
+		echo := true
+		if i < len(echos) {
+			echo = echos[i]
+		}
+		label := q
+		if i == 0 && strings.TrimSpace(instruction) != "" {
+			label = strings.TrimRight(instruction, "\r\n") + "\r\n" + q
+		}
+		ans, err := promptFn(label, echo)
+		if err != nil {
+			return nil, err
+		}
+		answers[i] = ans
+	}
+	return answers, nil
 }
 
 // Read reads UTF-8 output from the SSH session.

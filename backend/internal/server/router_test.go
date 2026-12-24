@@ -2,8 +2,11 @@ package server
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/crypto/ssh"
 	"netops-bastion/internal/config"
 	"netops-bastion/internal/crypto"
 	"netops-bastion/internal/db"
@@ -565,6 +569,169 @@ func TestSecurityControlsAndStaticServing(t *testing.T) {
 	}
 	if code := doJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/ssh/known-hosts?host_port=192.168.10.1:22", nil, nil); code != http.StatusOK {
 		t.Fatalf("delete known host code=%d", code)
+	}
+}
+
+func TestWSInteractiveSSHCredentialPrompt(t *testing.T) {
+	_, ts, client := newTestServer(t)
+
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/setup", map[string]string{
+		"username": "admin",
+		"password": "Password123!",
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("setup code=%d", code)
+	}
+
+	// Start mock SSH switch requiring user=netops, password=SecretLogin!1
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "netops" && string(pass) == "SecretLogin!1" {
+				return nil, nil
+			}
+			return nil, io.EOF
+		},
+	}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for chReq := range chans {
+					ch, chReqs, err := chReq.Accept()
+					if err != nil {
+						continue
+					}
+					go func(in <-chan *ssh.Request) {
+						for r := range in {
+							if r.WantReply {
+								_ = r.Reply(true, nil)
+							}
+							if r.Type == "shell" {
+								_, _ = ch.Write([]byte("<H3C-Core>"))
+							}
+						}
+					}(chReqs)
+					_, _ = io.Copy(io.Discard, ch)
+				}
+			}(conn)
+		}
+	}()
+
+	// Create session with empty username and empty password (like MobaXterm interactive flow).
+	var sess db.DeviceSession
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions", map[string]any{
+		"name":      "H3C-NoCreds",
+		"protocol":  "ssh",
+		"host":      "127.0.0.1",
+		"port":      ln.Addr().(*net.TCPAddr).Port,
+		"username":  "",
+		"auth_type": "password",
+		"password":  "",
+		"encoding":  "utf-8",
+	}, &sess); code != http.StatusCreated {
+		t.Fatalf("create session code=%d", code)
+	}
+
+	var ticketResp struct {
+		Ticket string `json:"ticket"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/terminal/tickets", map[string]any{
+		"session_id": sess.ID,
+	}, &ticketResp); code != http.StatusCreated {
+		t.Fatalf("create ticket code=%d", code)
+	}
+
+	u, _ := url.Parse(ts.URL)
+	wsURL := fmt.Sprintf("ws://%s/api/v1/ws/terminal?ticket=%s&cols=120&rows=36", u.Host, ticketResp.Ticket)
+	header := http.Header{}
+	for _, c := range client.Jar.Cookies(u) {
+		header.Add("Cookie", c.String())
+	}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("ws dial failed: %v", err)
+	}
+
+	var collected strings.Builder
+	sentUser := false
+	sentPass := false
+	sawShell := false
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	for {
+		mt, msg, err := ws.ReadMessage()
+		if err != nil {
+			break
+		}
+		if mt == websocket.BinaryMessage {
+			collected.Write(msg)
+			out := collected.String()
+			if !sentUser && strings.Contains(out, "login as: ") {
+				sentUser = true
+				// Type netopx, backspace, s, Enter
+				_ = ws.WriteMessage(websocket.BinaryMessage, []byte("netopx\x7fs\r"))
+			}
+			if sentUser && !sentPass && strings.Contains(out, "netops@127.0.0.1's password: ") {
+				sentPass = true
+				_ = ws.WriteMessage(websocket.BinaryMessage, []byte("SecretLogin!1\r"))
+			}
+			if strings.Contains(out, "<H3C-Core>") {
+				sawShell = true
+				break
+			}
+		}
+	}
+	_ = ws.Close()
+
+	if !sentUser || !sentPass || !sawShell {
+		t.Fatalf("expected interactive login flow, got sentUser=%v sentPass=%v sawShell=%v output=%q", sentUser, sentPass, sawShell, collected.String())
+	}
+	if strings.Contains(collected.String(), "SecretLogin!1") {
+		t.Fatal("password must never be echoed over WebSocket")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	var auditResp struct {
+		Logs []db.AuditLog `json:"logs"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/audit/logs?action=terminal_connect", nil, &auditResp); code != http.StatusOK || len(auditResp.Logs) == 0 {
+		t.Fatalf("expected terminal_connect audit log, code=%d", code)
+	}
+	var trResp struct {
+		Content string `json:"content"`
+	}
+	if code := doJSON(t, client, http.MethodGet, fmt.Sprintf("%s/api/v1/audit/logs/%d/transcript", ts.URL, auditResp.Logs[0].ID), nil, &trResp); code != http.StatusOK {
+		t.Fatalf("transcript fetch code=%d", code)
+	}
+	if strings.Contains(trResp.Content, "SecretLogin!1") {
+		t.Fatal("password must never appear in audit transcript")
+	}
+	if !strings.Contains(trResp.Content, "<H3C-Core>") {
+		t.Fatalf("expected shell prompt in transcript, got %q", trResp.Content)
 	}
 }
 
