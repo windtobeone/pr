@@ -32,6 +32,7 @@ const emit = defineEmits<{
   (e: 'toggle-search', tabId: string): void;
   (e: 'search-results', tabId: string, resultIndex: number, resultCount: number): void;
   (e: 'open-context-menu', tabId: string, x: number, y: number, hasSelection: boolean): void;
+  (e: 'session-updated'): void;
   (e: 'notice', message: string): void;
 }>();
 
@@ -268,6 +269,9 @@ function connectWS(ticket: string) {
         } else if (msg.type === 'error') {
           emit('state-change', props.tab.tabId, 'error');
           term.writeln(`\r\n\x1b[31m[Error] ${msg.message}\x1b[0m`);
+        } else if (msg.type === 'session_updated') {
+          emit('session-updated');
+          showNotice('已自动保存更新后的设备凭据');
         }
       } catch {
         // Ignore malformed control packet

@@ -244,6 +244,33 @@ WHERE id = ?`,
 	return s.GetSession(in.ID)
 }
 
+// UpdateSessionAuthCredentials updates username and encrypted password/passphrase after successful auth retry.
+func (s *Store) UpdateSessionAuthCredentials(id int64, username string, updatePassword bool, passwordEnc string, updatePassphrase bool, passphraseEnc string) (*DeviceSession, error) {
+	existing, err := s.GetSession(id)
+	if err != nil {
+		return nil, err
+	}
+	nextUser := existing.Username
+	if username != "" {
+		nextUser = username
+	}
+	nextPw := existing.PasswordEnc
+	if updatePassword {
+		nextPw = passwordEnc
+	}
+	nextPP := existing.PassphraseEnc
+	if updatePassphrase {
+		nextPP = passphraseEnc
+	}
+	if _, err := s.DB.Exec(
+		`UPDATE device_sessions SET username = ?, password_enc = ?, passphrase_enc = ?, updated_at = ? WHERE id = ?`,
+		nextUser, nextPw, nextPP, time.Now().UTC(), id,
+	); err != nil {
+		return nil, err
+	}
+	return s.GetSession(id)
+}
+
 // DeleteSession removes a device session by ID.
 func (s *Store) DeleteSession(id int64) error {
 	res, err := s.DB.Exec(`DELETE FROM device_sessions WHERE id = ?`, id)

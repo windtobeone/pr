@@ -12,6 +12,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+var ErrSSHAuthFailed = errors.New("ssh authentication failed")
+
+// IsSSHAuthError reports whether an error indicates SSH credential authentication failure.
+func IsSSHAuthError(err error) bool {
+	return errors.Is(err, ErrSSHAuthFailed) || (err != nil && strings.Contains(err.Error(), "unable to authenticate"))
+}
+
 // SSHClient wraps an active SSH PTY shell session as a TerminalConn.
 type SSHClient struct {
 	client   *ssh.Client
@@ -37,7 +44,7 @@ func DialSSH(spec ConnectionSpec, cols, rows int) (*SSHClient, error) {
 
 	authMethods, err := buildSSHAuthMethods(spec)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrSSHAuthFailed, err)
 	}
 
 	hostPort := net.JoinHostPort(spec.Host, fmt.Sprintf("%d", port))
@@ -101,6 +108,9 @@ func DialSSH(spec ConnectionSpec, cols, rows int) (*SSHClient, error) {
 	addr := net.JoinHostPort(spec.Host, fmt.Sprintf("%d", port))
 	client, err := ssh.Dial("tcp", addr, cfg)
 	if err != nil {
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return nil, fmt.Errorf("%w: ssh dial %s: %v", ErrSSHAuthFailed, addr, err)
+		}
 		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}
 

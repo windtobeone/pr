@@ -16,11 +16,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
+	"netops-bastion/internal/crypto"
 	"netops-bastion/internal/db"
 	"netops-bastion/internal/terminal"
 )
 
-const maxTranscriptBytes = 10 * 1024 * 1024 // 10 MB per session
+const (
+	maxTranscriptBytes = 10 * 1024 * 1024 // 10 MB per session
+	maxSSHAuthRetries  = 3
+)
 
 var wsUpgrader = websocket.Upgrader{
 	ReadBufferSize:  32 * 1024,
@@ -105,46 +109,12 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	var termConn terminal.TerminalConn
+	var credentialsAutoSaved bool
 	switch ticket.Spec.Protocol {
 	case "ssh":
-		spec := ticket.Spec
-		prompter := newWSPrompter(ws, sendJSON, sendBinary, cols, rows)
-		spec.HostKeyVerifier = &dbHostKeyVerifier{store: s.store}
-		spec.InteractivePrompt = prompter.Prompt
-
-		if spec.AuthType == "interactive" {
-			spec.Password = ""
-		}
-
-		if strings.TrimSpace(spec.Username) == "" {
-			for {
-				uname, pErr := prompter.Prompt("login as: ", true)
-				if pErr != nil {
-					err = pErr
-					break
-				}
-				uname = strings.TrimSpace(uname)
-				if uname != "" {
-					spec.Username = uname
-					break
-				}
-			}
-		}
-
-		if err == nil && spec.AuthType != "private_key" && spec.Password == "" {
-			pwPrompt := fmt.Sprintf("%s@%s's password: ", spec.Username, spec.Host)
-			pw, pErr := prompter.Prompt(pwPrompt, false)
-			if pErr != nil {
-				err = pErr
-			} else {
-				spec.Password = pw
-			}
-		}
-
-		if err == nil {
-			cols, rows = prompter.cols, prompter.rows
-			termConn, err = terminal.DialSSH(spec, cols, rows)
-		}
+		termConn, cols, rows, credentialsAutoSaved, err = s.dialSSHInteractive(
+			r, u, ticket, ws, sendJSON, sendBinary, cols, rows,
+		)
 	case "telnet":
 		termConn, err = terminal.DialTelnet(ticket.Spec, cols, rows)
 	default:
@@ -218,6 +188,9 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		"state":   "connected",
 		"message": fmt.Sprintf("Connected to %s", ticket.Target),
 	})
+	if credentialsAutoSaved {
+		_ = sendJSON(map[string]string{"type": "session_updated"})
+	}
 
 	done := make(chan struct{})
 	var closeDone sync.Once
@@ -313,6 +286,135 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	<-done
+}
+
+func (s *Server) dialSSHInteractive(
+	r *http.Request,
+	u *authUser,
+	ticket *terminal.Ticket,
+	ws *websocket.Conn,
+	sendJSON func(any) error,
+	sendBinary func([]byte) error,
+	cols, rows int,
+) (terminal.TerminalConn, int, int, bool, error) {
+	spec := ticket.Spec
+	origPassword := spec.Password
+	origPassphrase := spec.Passphrase
+	prompter := newWSPrompter(ws, sendJSON, sendBinary, cols, rows)
+	spec.HostKeyVerifier = &dbHostKeyVerifier{store: s.store}
+	spec.InteractivePrompt = prompter.Prompt
+
+	if spec.AuthType == "interactive" {
+		spec.Password = ""
+	}
+
+	if strings.TrimSpace(spec.Username) == "" {
+		for {
+			uname, err := prompter.Prompt("login as: ", true)
+			if err != nil {
+				return nil, cols, rows, false, err
+			}
+			uname = strings.TrimSpace(uname)
+			if uname != "" {
+				spec.Username = uname
+				break
+			}
+		}
+	}
+
+	if spec.AuthType != "private_key" && spec.Password == "" {
+		pwPrompt := fmt.Sprintf("%s@%s's password: ", spec.Username, spec.Host)
+		pw, err := prompter.Prompt(pwPrompt, false)
+		if err != nil {
+			return nil, cols, rows, false, err
+		}
+		spec.Password = pw
+	}
+
+	var termConn terminal.TerminalConn
+	var dialErr error
+	retried := false
+
+	for attempt := 0; attempt <= maxSSHAuthRetries; attempt++ {
+		termConn, dialErr = terminal.DialSSH(spec, prompter.cols, prompter.rows)
+		if dialErr == nil {
+			break
+		}
+		if !terminal.IsSSHAuthError(dialErr) || attempt >= maxSSHAuthRetries {
+			return nil, prompter.cols, prompter.rows, false, dialErr
+		}
+
+		retried = true
+		_ = sendBinary([]byte(fmt.Sprintf(
+			"\r\n\x1b[31m[NetOps] SSH 认证失败，账号或密码不正确 (%v)\x1b[0m\r\n"+
+				"\x1b[33m[NetOps] 请在当前窗口重新输入（按 Ctrl+C 取消，剩余重试 %d/%d）：\x1b[0m\r\n",
+			dialErr, maxSSHAuthRetries-attempt, maxSSHAuthRetries,
+		)))
+
+		userPrompt := fmt.Sprintf("username [%s]: ", spec.Username)
+		if strings.TrimSpace(spec.Username) == "" {
+			userPrompt = "login as: "
+		}
+		nextUser, pErr := prompter.Prompt(userPrompt, true)
+		if pErr != nil {
+			return nil, prompter.cols, prompter.rows, false, pErr
+		}
+		if trimmed := strings.TrimSpace(nextUser); trimmed != "" {
+			spec.Username = trimmed
+		}
+		if strings.TrimSpace(spec.Username) == "" {
+			continue
+		}
+
+		if spec.AuthType == "private_key" {
+			pp, ppErr := prompter.Prompt("Enter passphrase for private key: ", false)
+			if ppErr != nil {
+				return nil, prompter.cols, prompter.rows, false, ppErr
+			}
+			spec.Passphrase = pp
+		} else {
+			pw, pwErr := prompter.Prompt(fmt.Sprintf("%s@%s's password: ", spec.Username, spec.Host), false)
+			if pwErr != nil {
+				return nil, prompter.cols, prompter.rows, false, pwErr
+			}
+			spec.Password = pw
+		}
+	}
+
+	autoSaved := false
+	hasExistingSecret := origPassword != "" || origPassphrase != ""
+	if retried && spec.SessionID != nil && spec.AuthType != "interactive" && hasExistingSecret {
+		updatePW := spec.AuthType == "password" && spec.Password != ""
+		updatePP := spec.AuthType == "private_key" && spec.Passphrase != ""
+		var pwEnc, ppEnc string
+		var encErr error
+		if updatePW {
+			pwEnc, encErr = crypto.EncryptString(s.cfg.MasterKey, spec.Password)
+		}
+		if encErr == nil && updatePP {
+			ppEnc, encErr = crypto.EncryptString(s.cfg.MasterKey, spec.Passphrase)
+		}
+		if encErr == nil {
+			if _, dbErr := s.store.UpdateSessionAuthCredentials(*spec.SessionID, spec.Username, updatePW, pwEnc, updatePP, ppEnc); dbErr == nil {
+				autoSaved = true
+				_ = sendBinary([]byte("\r\n\x1b[32m[NetOps] 登录成功，已自动将新凭据加密更新至该设备会话。\x1b[0m\r\n"))
+				_, _ = s.store.CreateAuditLog(&db.AuditLog{
+					UserID:   &u.ID,
+					Username: u.Username,
+					Action:   "session_update",
+					Target:   ticket.Target,
+					ClientIP: s.clientIP(r),
+					Detail:   "Auto-updated saved session credentials after successful interactive SSH retry",
+				})
+			} else {
+				log.Printf("auto-save credentials for session %d failed: %v", *spec.SessionID, dbErr)
+			}
+		} else {
+			log.Printf("encrypt updated credentials for session %d failed: %v", *spec.SessionID, encErr)
+		}
+	}
+
+	return termConn, prompter.cols, prompter.rows, autoSaved, nil
 }
 
 type dbHostKeyVerifier struct {

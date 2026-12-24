@@ -362,6 +362,7 @@
      - `TextMessage` (JSON):
        - 状态变更: `{"type":"status","state":"connecting"|"connected"|"closed","message":"..."}`
        - 错误提示: `{"type":"error","message":"..."}`
+       - 凭据已自动更新通知: `{"type":"session_updated"}`
        - 心跳响应: `{"type":"pong"}`
 
 ### 5.4 审计接口（均需 Cookie 鉴权）
@@ -406,7 +407,7 @@
      - 标签页标题 Tooltip 显示目标地址与完整 `notes`；
      - 每个分屏标签栏下方展示精简终端信息条（协议、`host:port`、编码、`Legacy` 标识、完整备注文本，以及搜索/清屏/字号状态）；
      - 建连时若设备包含 `notes`，在终端首部输出醒目的 `[Note]` 提示行；`QuickConnectModal` 亦支持填写临时别名与备注；新建会话与快速连接弹窗中的设备「用户名」字段默认留空。
-     - **SSH 终端原位交互输入账号/密码**：若 SSH 设备未保存用户名或密码（或认证方式选择 `interactive`），建连时会在终端内按 MobaXterm 风格原位提示 `login as: `（回显）与 `<user>@<host>'s password: `（隐藏回显，同时支持 SSH `keyboard-interactive` 问答及私钥口令提示）；上述交互凭据仅用于当次建连握手，绝不落库亦不写入审计转录。
+     - **SSH 终端原位交互输入账号/密码与错误原位重试**：若 SSH 设备未保存用户名或密码（或认证方式选择 `interactive`），建连时会在终端内按 MobaXterm 风格原位提示 `login as: `（回显）与 `<user>@<host>'s password: `（隐藏回显，同时支持 SSH `keyboard-interactive` 问答及私钥口令提示）；若已保存密码认证失败，则在当前终端内提示原地重输（最多 3 次防锁死），认证通过后对于原本已存密文的非 `interactive` 会话自动加密更新新凭据至 `device_sessions` 并通过 `session_updated` 同步刷新左侧会话树；上述交互凭据绝不写入审计转录。
    - **复制粘贴与鼠标手势**（均可在 `SettingsModal` 开关并持久化至 `localStorage`）：
      - 智能 `Ctrl+C`：有选中文本时执行复制并清选区，无选中时向远端发送 `\x03` 中断；
      - `Ctrl+Shift+C` / `Ctrl+Insert` 复制；`Ctrl+V`（可开关） / `Ctrl+Shift+V` / `Shift+Insert` 粘贴；

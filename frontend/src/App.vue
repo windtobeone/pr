@@ -74,6 +74,7 @@
         @toggle-tab-multiexec="toggleTabMultiExec"
         @select-all-multiexec="selectAllMultiExec"
         @refresh-commands="loadQuickCommands"
+        @session-updated="loadInventory"
       />
     </main>
 

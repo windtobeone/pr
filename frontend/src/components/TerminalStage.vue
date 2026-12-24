@@ -192,6 +192,7 @@
           @toggle-search="handleToggleSearchFromTab"
           @search-results="handleSearchResults"
           @open-context-menu="openTerminalContextMenu"
+          @session-updated="$emit('session-updated')"
           @notice="showHudNotice"
         />
       </Teleport>
@@ -228,6 +229,7 @@ const emit = defineEmits<{
   (e: 'toggle-tab-multiexec', tabId: string): void;
   (e: 'select-all-multiexec', checked: boolean): void;
   (e: 'refresh-commands'): void;
+  (e: 'session-updated'): void;
 }>();
 
 interface ContextMenuState {

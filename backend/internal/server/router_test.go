@@ -735,3 +735,186 @@ func TestWSInteractiveSSHCredentialPrompt(t *testing.T) {
 	}
 }
 
+func TestWSSSHAuthFailureRetryAndAutoSave(t *testing.T) {
+	_, ts, client := newTestServer(t)
+
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/setup", map[string]string{
+		"username": "admin",
+		"password": "Password123!",
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("setup code=%d", code)
+	}
+
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "admin" && string(pass) == "RightPass!2026" {
+				return nil, nil
+			}
+			return nil, io.EOF
+		},
+	}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for chReq := range chans {
+					ch, chReqs, err := chReq.Accept()
+					if err != nil {
+						continue
+					}
+					go func(in <-chan *ssh.Request) {
+						for r := range in {
+							if r.WantReply {
+								_ = r.Reply(true, nil)
+							}
+							if r.Type == "shell" {
+								_, _ = ch.Write([]byte("<H3C-Saved>"))
+							}
+						}
+					}(chReqs)
+					_, _ = io.Copy(io.Discard, ch)
+				}
+			}(conn)
+		}
+	}()
+
+	// Save session with wrong username ("adm") and wrong saved password ("WrongPass").
+	var sess db.DeviceSession
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions", map[string]any{
+		"name":      "S5130-RetrySave",
+		"protocol":  "ssh",
+		"host":      "127.0.0.1",
+		"port":      ln.Addr().(*net.TCPAddr).Port,
+		"username":  "adm",
+		"auth_type": "password",
+		"password":  "WrongPass",
+		"encoding":  "utf-8",
+	}, &sess); code != http.StatusCreated {
+		t.Fatalf("create session code=%d", code)
+	}
+
+	openWS := func() *websocket.Conn {
+		var ticketResp struct {
+			Ticket string `json:"ticket"`
+		}
+		if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/terminal/tickets", map[string]any{
+			"session_id": sess.ID,
+		}, &ticketResp); code != http.StatusCreated {
+			t.Fatalf("create ticket code=%d", code)
+		}
+		u, _ := url.Parse(ts.URL)
+		wsURL := fmt.Sprintf("ws://%s/api/v1/ws/terminal?ticket=%s&cols=120&rows=36", u.Host, ticketResp.Ticket)
+		header := http.Header{}
+		for _, c := range client.Jar.Cookies(u) {
+			header.Add("Cookie", c.String())
+		}
+		ws, _, err := websocket.DefaultDialer.Dial(wsURL, header)
+		if err != nil {
+			t.Fatalf("ws dial failed: %v", err)
+		}
+		return ws
+	}
+
+	ws1 := openWS()
+	var out1 strings.Builder
+	sentRetryUser := false
+	sentRetryPass := false
+	sawUpdatedEvent := false
+	sawShell1 := false
+	_ = ws1.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, msg, err := ws1.ReadMessage()
+		if err != nil {
+			break
+		}
+		if mt == websocket.TextMessage {
+			if strings.Contains(string(msg), `"session_updated"`) {
+				sawUpdatedEvent = true
+			}
+			continue
+		}
+		if mt == websocket.BinaryMessage {
+			out1.Write(msg)
+			s := out1.String()
+			if !sentRetryUser && strings.Contains(s, "username [adm]: ") {
+				sentRetryUser = true
+				_ = ws1.WriteMessage(websocket.BinaryMessage, []byte("admin\r"))
+			}
+			if sentRetryUser && !sentRetryPass && strings.Contains(s, "admin@127.0.0.1's password: ") {
+				sentRetryPass = true
+				_ = ws1.WriteMessage(websocket.BinaryMessage, []byte("RightPass!2026\r"))
+			}
+			if strings.Contains(s, "<H3C-Saved>") {
+				sawShell1 = true
+				break
+			}
+		}
+	}
+	_ = ws1.Close()
+
+	if !sentRetryUser || !sentRetryPass || !sawUpdatedEvent || !sawShell1 {
+		t.Fatalf("retry flow incomplete: user=%v pass=%v updatedEvent=%v shell=%v out=%q", sentRetryUser, sentRetryPass, sawUpdatedEvent, sawShell1, out1.String())
+	}
+	if strings.Contains(out1.String(), "RightPass!2026") {
+		t.Fatal("retried password must not be echoed")
+	}
+
+	// Verify DB session username & password were automatically updated: second connect succeeds with zero prompts.
+	var listResp struct {
+		Sessions []db.DeviceSession `json:"sessions"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions", nil, &listResp); code != http.StatusOK {
+		t.Fatalf("list sessions code=%d", code)
+	}
+	if len(listResp.Sessions) == 0 || listResp.Sessions[0].Username != "admin" {
+		t.Fatalf("expected updated username 'admin' in DB, got %+v", listResp.Sessions)
+	}
+
+	ws2 := openWS()
+	var out2 strings.Builder
+	sawShell2 := false
+	_ = ws2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, msg, err := ws2.ReadMessage()
+		if err != nil {
+			break
+		}
+		if mt == websocket.BinaryMessage {
+			out2.Write(msg)
+			if strings.Contains(out2.String(), "<H3C-Saved>") {
+				sawShell2 = true
+				break
+			}
+		}
+	}
+	_ = ws2.Close()
+	if !sawShell2 {
+		t.Fatalf("expected second connect to authenticate directly with saved credentials, out=%q", out2.String())
+	}
+}
+
