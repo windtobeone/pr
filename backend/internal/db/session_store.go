@@ -271,6 +271,22 @@ func (s *Store) UpdateSessionAuthCredentials(id int64, username string, updatePa
 	return s.GetSession(id)
 }
 
+// UpdateSessionLegacySSH updates the legacy_ssh compatibility flag on a saved device session.
+func (s *Store) UpdateSessionLegacySSH(id int64, legacySSH bool) (*DeviceSession, error) {
+	res, err := s.DB.Exec(
+		`UPDATE device_sessions SET legacy_ssh = ?, updated_at = ? WHERE id = ?`,
+		boolToInt(legacySSH), time.Now().UTC(), id,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetSession(id)
+}
+
 // DeleteSession removes a device session by ID.
 func (s *Store) DeleteSession(id int64) error {
 	res, err := s.DB.Exec(`DELETE FROM device_sessions WHERE id = ?`, id)

@@ -33,6 +33,7 @@ const emit = defineEmits<{
   (e: 'search-results', tabId: string, resultIndex: number, resultCount: number): void;
   (e: 'open-context-menu', tabId: string, x: number, y: number, hasSelection: boolean): void;
   (e: 'session-updated'): void;
+  (e: 'legacy-enabled', tabId: string): void;
   (e: 'notice', message: string): void;
 }>();
 
@@ -254,6 +255,9 @@ function connectWS(ticket: string) {
         if (msg.type === 'status') {
           if (msg.state === 'connected') {
             emit('state-change', props.tab.tabId, 'connected');
+            if (msg.legacy_ssh === true) {
+              emit('legacy-enabled', props.tab.tabId);
+            }
             fitAndResize();
           } else if (msg.state === 'connecting') {
             emit('state-change', props.tab.tabId, 'connecting');
@@ -270,8 +274,11 @@ function connectWS(ticket: string) {
           emit('state-change', props.tab.tabId, 'error');
           term.writeln(`\r\n\x1b[31m[Error] ${msg.message}\x1b[0m`);
         } else if (msg.type === 'session_updated') {
+          if (msg.legacy_ssh === true) {
+            emit('legacy-enabled', props.tab.tabId);
+          }
           emit('session-updated');
-          showNotice('已自动保存更新后的设备凭据');
+          showNotice(typeof msg.notice === 'string' && msg.notice ? msg.notice : '已自动保存更新后的设备配置');
         }
       } catch {
         // Ignore malformed control packet

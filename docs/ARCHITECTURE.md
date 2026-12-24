@@ -289,7 +289,7 @@
 | `PATCH` | `/api/v1/sessions/{id}/move` | 移动设备所属分组 `{ "group_id": number \| null }`（不改动设备凭证与连接参数） |
 | `DELETE` | `/api/v1/sessions/{id}` | 删除设备会话 |
 | `GET` | `/api/v1/sessions/export` | 导出全部分组与设备清单（严格脱敏，不包含任何密码或私钥；CSV 导出自动中和公式前缀） |
-| `POST` | `/api/v1/sessions/import` | 批量导入设备会话 `{ "mode"?: "upsert" \| "append", "items": ImportSessionItem[] }`；默认 `upsert` 按 IP 智能更新（先精确匹配 `IP + 协议 + 端口`，未命中且该 IP 唯一时按 `IP` 匹配更新全部信息，导入密码留空则保留原密文）；按 `group_path`（`/` 分隔）自动创建多级分组并返回 `created`/`updated`/`groups_created`/`errors` |
+| `POST` | `/api/v1/sessions/import` | 批量导入与在线同步设备会话 `{ "mode"?: "upsert" \| "append", "prune_missing"?: bool, "items": ImportSessionItem[] }`；默认 `upsert` 按 IP 智能更新（先精确匹配 `IP + 协议 + 端口`，未命中且该 IP 唯一时按 `IP` 匹配更新全部信息，导入密码留空则保留原密文）；开启 `prune_missing` 时执行前全量校验并自动删除未出现在 `items` 中的旧设备；按 `group_path`（`/` 分隔）自动创建多级分组并返回 `created`/`updated`/`deleted`/`groups_created`/`errors` |
 | `POST` | `/api/v1/sessions/batch-delete` | 批量删除设备会话 `{ "ids": number[] }`（单次最多 500 台），记录 `session_batch_delete` 审计并刷新服务端镜像快照 |
 | `POST` | `/api/v1/sessions/batch-move` | 批量移动设备所属分组 `{ "ids": number[], "group_id": number \| null }`（单次最多 500 台），记录 `session_batch_move` 审计并刷新服务端镜像快照 |
 | `GET` | `/api/v1/ssh/known-hosts` | 查询已钉扎的 SSH TOFU 主机指纹列表 `{ "known_hosts": SSHKnownHost[] }` |
@@ -362,9 +362,9 @@
    - **Server → Client**:
      - `BinaryMessage`: 原始终端输出字节（若设备为 `gbk` 由后端转为 `UTF-8` 后下发给 `xterm.js`）
      - `TextMessage` (JSON):
-       - 状态变更: `{"type":"status","state":"connecting"|"connected"|"closed","message":"..."}`
+       - 状态变更: `{"type":"status","state":"connecting"|"connected"|"closed","message":"...","legacy_ssh"?:true}`
        - 错误提示: `{"type":"error","message":"..."}`
-       - 凭据已自动更新通知: `{"type":"session_updated"}`
+       - 会话配置/凭据自动更新通知: `{"type":"session_updated","legacy_ssh"?:true,"notice"?:string}`
        - 心跳响应: `{"type":"pong"}`
 
 ### 5.4 审计接口（均需 Cookie 鉴权）
@@ -392,9 +392,9 @@
    - **UI 交互约束**: 全前端严禁调用浏览器原生 `window.alert`、`window.confirm`、`window.prompt`，且所有 `<form>` 统一使用 `novalidate` 配合应用内 `.alert-error` 提示框，所有确认与输入交互均通过应用内深色模态框组件（`DialogModal.vue`）完成。
 2. **SessionSidebar（左侧可折叠且可拖拽调宽会话树）**:
    - 支持右侧边缘拖拽调宽（`200px ~ 520px`，持久化至 `localStorage`）；
-   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ **批量多选管理（`☑`：支持单选、分组联动全选/半选、筛选结果全选、批量移动分组与批量删除）** + 新建分组、新建会话与批量导入/导出按钮（`ImportExportModal` 支持按 IP 智能识别更新预览、载入当前清单在线编辑，以及**双模式反向联动**：后端实时自动镜像 `DATA_DIR/inventory.{json,csv}`，前端在 Chrome/Edge HTTPS 下支持绑定用户本地 CSV/JSON 文件在左侧修改后自动回写并保留原本地文件密码列）；
+   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ **批量多选管理（`☑`：支持单选、分组联动全选/半选、筛选结果全选、批量移动分组与批量删除）** + 新建分组、新建会话与批量编辑/导入导出按钮（`ImportExportModal` 打开即自动根据当前左侧设备树生成可编辑 CSV / JSON 清单，支持一键互转格式、完整可滚动差异预览表（区分新增/变更/未变/将删除并支持「仅看变动」过滤）、按 IP 原地回写或可选「完全同步模式（删除文本中已移除设备）」，同时宿主机持续自动原子镜像脱敏快照至 `DATA_DIR/inventory.{json,csv}`）；
    - 基于 `parent_id` 递归渲染**多级嵌套分组折叠树**，支持在任意分组下新建子分组或直接在该分组下新建设备；配左侧垂直层级引导线、节点横连线与展开/折叠/空分组区分图标（空分组不展示误导性展开箭头），清晰呈现父子与平级关系；
-   - **拖拽调整层级**: 支持原生 HTML5 拖拽设备至任意分组/未分组区，以及拖拽分组至其他非子孙分组或顶级放置区修改归属层级（自动防环路校验与目标高亮）；
+   - **应用内指针拖拽调整层级**: 基于 Pointer 事件（6px 启动阈值 + 悬浮拖拽幽灵卡片 + 边缘自动滚动 + 折叠分组悬停自动展开 + `Esc` 取消）实现应用内拖拽设备至任意分组/未分组区、拖拽分组至其他非子孙分组或顶级放置区，不触发浏览器原生 `dataTransfer` 以彻底避免国产浏览器超级拖拽误开网页；设备卡片悬停操作按钮位于右上角不遮挡卡片主体，整张设备卡片任意非按钮区域均可按住拖拽；
    - 设备节点支持双击连接、编辑、**一键克隆/复制设备**与删除；悬停操作按钮浮动覆盖以免挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip。
 3. **TerminalStage & TerminalPane & QuickCommandsBar（右侧多标签 + 分屏 + MultiExec + 快捷命令）**:
    - **一键重连与导出屏幕日志**: 终端信息条及右键菜单提供「🔄 重连」（保留当前 `xterm` 缓冲、申请新票据原位重连）与「💾 导出屏幕日志」（导出当前终端缓冲区为 `.log` 文本下载）；
@@ -409,7 +409,7 @@
      - 标签页标题 Tooltip 显示目标地址与完整 `notes`；
      - 每个分屏标签栏下方展示精简终端信息条（协议、`host:port`、编码、`Legacy` 标识、完整备注文本，以及搜索/清屏/字号状态）；
      - 建连时若设备包含 `notes`，在终端首部输出醒目的 `[Note]` 提示行；`QuickConnectModal` 亦支持填写临时别名与备注；新建会话与快速连接弹窗中的设备「用户名」字段默认留空。
-     - **SSH 终端原位交互输入账号/密码与错误原位重试**：若 SSH 设备未保存用户名或密码（或认证方式选择 `interactive`），建连时会在终端内按 MobaXterm 风格原位提示 `login as: `（回显）与 `<user>@<host>'s password: `（隐藏回显，同时支持 SSH `keyboard-interactive` 问答及私钥口令提示）；若已保存密码认证失败，则在当前终端内提示原地重输（最多 3 次防锁死），认证通过后对于原本已存密文的非 `interactive` 会话自动加密更新新凭据至 `device_sessions` 并通过 `session_updated` 同步刷新左侧会话树；上述交互凭据绝不写入审计转录。
+     - **SSH 老旧算法自动降级兼容并记住 + 原位交互认证与重试**：当未勾选 `legacy_ssh` 的设备握手触发 `no common algorithm`（如老旧交换机仅支持 `diffie-hellman-group1-sha1` / `ssh-rsa` / `aes128-cbc`）时，后端在当前连接内自动切换 `Legacy` 兼容算法无缝重试，连上后自动将 `legacy_ssh = 1` 持久化至 `device_sessions`、刷新宿主机镜像并通过 `session_updated` / `status` 同步点亮前端 `Legacy` 标识（同时可与下述原位密码重试无缝衔接）。若 SSH 设备未保存用户名或密码（或认证方式选择 `interactive`），建连时会在终端内按 MobaXterm 风格原位提示 `login as: `（回显）与 `<user>@<host>'s password: `（隐藏回显，同时支持 SSH `keyboard-interactive` 问答及私钥口令提示）；若已保存密码认证失败，则在当前终端内提示原地重输（最多 3 次防锁死），认证通过后对于原本已存密文的非 `interactive` 会话自动加密更新新凭据至 `device_sessions` 并通过 `session_updated` 同步刷新左侧会话树；上述交互凭据绝不写入审计转录。
    - **复制粘贴与鼠标手势**（均可在 `SettingsModal` 开关并持久化至 `localStorage`）：
      - 智能 `Ctrl+C`：有选中文本时执行复制并清选区，无选中时向远端发送 `\x03` 中断；
      - `Ctrl+Shift+C` / `Ctrl+Insert` 复制；`Ctrl+V`（可开关） / `Ctrl+Shift+V` / `Shift+Insert` 粘贴；

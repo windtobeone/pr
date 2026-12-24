@@ -151,6 +151,11 @@
   color: var(--warning-text);
 }
 
+.badge-2fa.danger {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
 /* Main Workspace */
 .workspace {
   display: flex;
@@ -388,17 +393,30 @@ textarea.input-field {
   gap: 2px;
   position: absolute;
   right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
   background: var(--bg-hover);
-  padding: 2px 3px;
+  padding: 1px 3px;
   border-radius: 5px;
   box-shadow: -8px 0 12px var(--bg-hover);
+  z-index: 2;
+}
+
+.tree-group-actions {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.tree-item-actions {
+  top: 3px;
 }
 
 .tree-group-header:hover .tree-group-actions,
 .tree-item:hover .tree-item-actions {
   display: flex;
+}
+
+.sidebar-tree.is-dragging .tree-group-actions,
+.sidebar-tree.is-dragging .tree-item-actions {
+  display: none !important;
 }
 
 .tree-children {
@@ -442,6 +460,15 @@ textarea.input-field {
   cursor: pointer;
   gap: 6px;
   user-select: none;
+  touch-action: pan-y;
+}
+
+.tree-item.is-draggable-card {
+  cursor: grab;
+}
+
+.tree-item.is-draggable-card .tree-item-actions button {
+  cursor: pointer;
 }
 
 .tree-item:hover {
@@ -542,5 +569,55 @@ textarea.input-field {
   border-color: var(--accent);
   background: var(--drop-active-bg);
   color: var(--drop-active-text);
+}
+
+.tree-drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  min-width: 170px;
+  max-width: 240px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--accent);
+  box-shadow: var(--shadow-card);
+  color: var(--text-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0.96;
+}
+
+.tree-drag-ghost-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.tree-drag-ghost-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-drag-ghost-target {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-soft-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-drag-ghost-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 

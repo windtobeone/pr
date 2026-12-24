@@ -59,8 +59,9 @@ func exactSessionKey(host, protocol string, port int) string {
 func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		Mode  string              `json:"mode"` // "upsert" (default) or "append"
-		Items []importSessionItem `json:"items"`
+		Mode         string              `json:"mode"`          // "upsert" (default) or "append"
+		PruneMissing bool                `json:"prune_missing"` // when true (upsert only), delete existing sessions absent from items
+		Items        []importSessionItem `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
@@ -82,6 +83,33 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 	if mode != "upsert" && mode != "append" {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "mode must be 'upsert' or 'append'")
 		return
+	}
+	if req.PruneMissing && mode != "upsert" {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "prune_missing requires mode='upsert'")
+		return
+	}
+
+	// Pre-validate all rows when prune_missing is enabled so a malformed row never triggers partial deletion.
+	if req.PruneMissing {
+		for idx, item := range req.Items {
+			check := sessionPayload{
+				Name:            item.Name,
+				Protocol:        item.Protocol,
+				Host:            item.Host,
+				Port:            item.Port,
+				Username:        item.Username,
+				AuthType:        item.AuthType,
+				Password:        item.Password,
+				LegacySSH:       item.LegacySSH,
+				Encoding:        item.Encoding,
+				TelnetAutoLogin: item.TelnetAutoLogin,
+				Notes:           item.Notes,
+			}
+			if err := normalizeSessionPayload(&check); err != nil {
+				writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", fmt.Sprintf("完全同步校验失败，第 %d 条 (%s): %s", idx+1, item.Host, err.Error()))
+				return
+			}
+		}
 	}
 
 	// Load existing sessions for IP-based upsert matching.
@@ -113,8 +141,10 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 
 	createdCount := 0
 	updatedCount := 0
+	deletedCount := int64(0)
 	groupsCreated := 0
 	errs := make([]string, 0)
+	touchedIDs := make(map[int64]struct{}, len(req.Items))
 
 	ensureGroupPath := func(rawPath string) (*int64, error) {
 		trimmed := strings.Trim(strings.TrimSpace(rawPath), "/")
@@ -237,6 +267,7 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			byID[updated.ID] = updated
+			touchedIDs[updated.ID] = struct{}{}
 			rebuildIndices()
 			updatedCount++
 			continue
@@ -266,8 +297,26 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		byID[created.ID] = created
+		touchedIDs[created.ID] = struct{}{}
 		rebuildIndices()
 		createdCount++
+	}
+
+	if req.PruneMissing && len(errs) == 0 {
+		toDelete := make([]int64, 0)
+		for _, orig := range existingSessions {
+			if _, keep := touchedIDs[orig.ID]; !keep {
+				toDelete = append(toDelete, orig.ID)
+			}
+		}
+		if len(toDelete) > 0 {
+			n, dErr := s.store.DeleteSessionsByIDs(toDelete)
+			if dErr != nil {
+				errs = append(errs, fmt.Sprintf("完全同步删除缺失设备失败: %v", dErr))
+			} else {
+				deletedCount = n
+			}
+		}
 	}
 
 	_, _ = s.store.CreateAuditLog(&db.AuditLog{
@@ -275,7 +324,7 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 		Username: u.Username,
 		Action:   "session_import",
 		ClientIP: s.clientIP(r),
-		Detail:   fmt.Sprintf("Import(%s): %d created, %d updated, %d groups created, %d errors", mode, createdCount, updatedCount, groupsCreated, len(errs)),
+		Detail:   fmt.Sprintf("Import(%s, prune=%v): %d created, %d updated, %d deleted, %d groups created, %d errors", mode, req.PruneMissing, createdCount, updatedCount, deletedCount, groupsCreated, len(errs)),
 	})
 
 	s.syncInventorySnapshots()
@@ -283,6 +332,7 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created":        createdCount,
 		"updated":        updatedCount,
+		"deleted":        deletedCount,
 		"groups_created": groupsCreated,
 		"errors":         errs,
 	})

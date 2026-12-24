@@ -1,18 +1,13 @@
 <template>
-  <div class="tree-group">
+  <div class="tree-group" :data-drop-group-id="node.group.id">
     <div
       class="tree-group-header"
       :class="{
         'drop-target-active': !batchMode && dragOverGroupId === node.group.id,
         'dragging-item': !batchMode && dragState?.kind === 'group' && dragState.id === node.group.id,
       }"
-      :draggable="!batchMode"
+      @pointerdown="onPointerDownGroup"
       @click="$emit('toggle-group', node.group.id)"
-      @dragstart.stop="onDragStartGroup"
-      @dragend="$emit('drag-end')"
-      @dragover="onDragOverGroup"
-      @dragleave="onDragLeaveGroup"
-      @drop.stop="onDropGroup"
     >
       <div class="tree-group-left" :class="(depth ?? 0) === 0 ? 'is-root' : ''">
         <input
@@ -32,7 +27,7 @@
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ node.group.name }}</span>
         <span class="mini-tag">{{ node.totalCount }}</span>
       </div>
-      <div v-if="!batchMode" class="tree-group-actions" @click.stop>
+      <div v-if="!batchMode" class="tree-group-actions" @pointerdown.stop @click.stop>
         <button class="icon-btn" title="在此分组下新建子分组" @click="$emit('new-subgroup', node.group)">📁+</button>
         <button class="icon-btn" title="在此分组下新建设备" @click="$emit('new-session-in-group', node.group)">➕</button>
         <button class="icon-btn" title="重命名分组" @click="$emit('edit-group', node.group)">✎</button>
@@ -50,7 +45,6 @@
         :session-tooltip="sessionTooltip"
         :drag-state="dragState"
         :drag-over-group-id="dragOverGroupId"
-        :can-drop-on-group="canDropOnGroup"
         :batch-mode="batchMode"
         :selected-ids="selectedIds"
         @toggle-group="(id) => $emit('toggle-group', id)"
@@ -64,12 +58,8 @@
         @delete-session="(s) => $emit('delete-session', s)"
         @toggle-select-session="(id) => $emit('toggle-select-session', id)"
         @toggle-select-group="(ids, sel) => $emit('toggle-select-group', ids, sel)"
-        @drag-start-group="(id) => $emit('drag-start-group', id)"
-        @drag-start-session="(id) => $emit('drag-start-session', id)"
-        @drag-over-group="(id) => $emit('drag-over-group', id)"
-        @drag-leave-group="(id) => $emit('drag-leave-group', id)"
-        @drop-on-group="(id) => $emit('drop-on-group', id)"
-        @drag-end="$emit('drag-end')"
+        @pointer-down-group="(g, ev) => $emit('pointer-down-group', g, ev)"
+        @pointer-down-session="(s, ev) => $emit('pointer-down-session', s, ev)"
       />
 
       <SessionItemRow
@@ -85,8 +75,7 @@
         @edit="(s) => $emit('edit-session', s)"
         @delete="(s) => $emit('delete-session', s)"
         @toggle-select="(id) => $emit('toggle-select-session', id)"
-        @drag-start="(id) => $emit('drag-start-session', id)"
-        @drag-end="$emit('drag-end')"
+        @pointer-down-session="(s, ev) => $emit('pointer-down-session', s, ev)"
       />
     </div>
   </div>
@@ -95,7 +84,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import SessionItemRow from './SessionItemRow.vue';
-import type { DeviceSession, SessionGroup } from '../types';
+import type { DeviceSession, ProtocolType, SessionGroup } from '../types';
 
 export interface GroupTreeNode {
   group: SessionGroup;
@@ -107,6 +96,9 @@ export interface GroupTreeNode {
 export interface SidebarDragState {
   kind: 'group' | 'session';
   id: number;
+  label: string;
+  sublabel: string;
+  protocol?: ProtocolType;
 }
 
 const props = defineProps<{
@@ -116,7 +108,6 @@ const props = defineProps<{
   sessionTooltip: (sess: DeviceSession) => string;
   dragState: SidebarDragState | null;
   dragOverGroupId: number | null;
-  canDropOnGroup: (targetGroupId: number) => boolean;
   batchMode: boolean;
   selectedIds: Set<number>;
 }>();
@@ -149,43 +140,14 @@ const emit = defineEmits<{
   (e: 'delete-session', session: DeviceSession): void;
   (e: 'toggle-select-session', sessionId: number): void;
   (e: 'toggle-select-group', sessionIds: number[], select: boolean): void;
-  (e: 'drag-start-group', groupId: number): void;
-  (e: 'drag-start-session', sessionId: number): void;
-  (e: 'drag-over-group', groupId: number): void;
-  (e: 'drag-leave-group', groupId: number): void;
-  (e: 'drop-on-group', groupId: number): void;
-  (e: 'drag-end'): void;
+  (e: 'pointer-down-group', group: SessionGroup, event: PointerEvent): void;
+  (e: 'pointer-down-session', session: DeviceSession, event: PointerEvent): void;
 }>();
 
-function onDragStartGroup(e: DragEvent) {
-  if (props.batchMode) {
-    e.preventDefault();
-    return;
-  }
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', `group:${props.node.group.id}`);
-  }
-  emit('drag-start-group', props.node.group.id);
-}
-
-function onDragOverGroup(e: DragEvent) {
-  if (props.batchMode || !props.canDropOnGroup(props.node.group.id)) return;
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  emit('drag-over-group', props.node.group.id);
-}
-
-function onDragLeaveGroup(e: DragEvent) {
-  const cur = e.currentTarget as HTMLElement | null;
-  const rel = e.relatedTarget as Node | null;
-  if (cur && rel && cur.contains(rel)) return;
-  emit('drag-leave-group', props.node.group.id);
-}
-
-function onDropGroup(e: DragEvent) {
-  if (props.batchMode || !props.canDropOnGroup(props.node.group.id)) return;
-  e.preventDefault();
-  emit('drop-on-group', props.node.group.id);
+function onPointerDownGroup(e: PointerEvent) {
+  if (props.batchMode || e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('button, input, a, select, textarea')) return;
+  emit('pointer-down-group', props.node.group, e);
 }
 </script>

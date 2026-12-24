@@ -109,10 +109,10 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	var termConn terminal.TerminalConn
-	var credentialsAutoSaved bool
+	var sshOutcome sshDialOutcome
 	switch ticket.Spec.Protocol {
 	case "ssh":
-		termConn, cols, rows, credentialsAutoSaved, err = s.dialSSHInteractive(
+		termConn, cols, rows, sshOutcome, err = s.dialSSHInteractive(
 			r, u, ticket, ws, sendJSON, sendBinary, cols, rows,
 		)
 	case "telnet":
@@ -183,13 +183,26 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	_ = sendJSON(map[string]string{
+	statusPayload := map[string]any{
 		"type":    "status",
 		"state":   "connected",
 		"message": fmt.Sprintf("Connected to %s", ticket.Target),
-	})
-	if credentialsAutoSaved {
-		_ = sendJSON(map[string]string{"type": "session_updated"})
+	}
+	if sshOutcome.legacyEnabled {
+		statusPayload["legacy_ssh"] = true
+	}
+	_ = sendJSON(statusPayload)
+	if sshOutcome.sessionUpdated {
+		updateMsg := map[string]any{
+			"type": "session_updated",
+		}
+		if sshOutcome.legacySaved {
+			updateMsg["legacy_ssh"] = true
+		}
+		if sshOutcome.notice != "" {
+			updateMsg["notice"] = sshOutcome.notice
+		}
+		_ = sendJSON(updateMsg)
 	}
 
 	done := make(chan struct{})
@@ -288,6 +301,13 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	<-done
 }
 
+type sshDialOutcome struct {
+	sessionUpdated bool
+	legacyEnabled  bool
+	legacySaved    bool
+	notice         string
+}
+
 func (s *Server) dialSSHInteractive(
 	r *http.Request,
 	u *authUser,
@@ -296,7 +316,7 @@ func (s *Server) dialSSHInteractive(
 	sendJSON func(any) error,
 	sendBinary func([]byte) error,
 	cols, rows int,
-) (terminal.TerminalConn, int, int, bool, error) {
+) (terminal.TerminalConn, int, int, sshDialOutcome, error) {
 	spec := ticket.Spec
 	origPassword := spec.Password
 	origPassphrase := spec.Passphrase
@@ -312,7 +332,7 @@ func (s *Server) dialSSHInteractive(
 		for {
 			uname, err := prompter.Prompt("login as: ", true)
 			if err != nil {
-				return nil, cols, rows, false, err
+				return nil, cols, rows, sshDialOutcome{}, err
 			}
 			uname = strings.TrimSpace(uname)
 			if uname != "" {
@@ -326,7 +346,7 @@ func (s *Server) dialSSHInteractive(
 		pwPrompt := fmt.Sprintf("%s@%s's password: ", spec.Username, spec.Host)
 		pw, err := prompter.Prompt(pwPrompt, false)
 		if err != nil {
-			return nil, cols, rows, false, err
+			return nil, cols, rows, sshDialOutcome{}, err
 		}
 		spec.Password = pw
 	}
@@ -334,14 +354,23 @@ func (s *Server) dialSSHInteractive(
 	var termConn terminal.TerminalConn
 	var dialErr error
 	retried := false
+	legacyFallbackUsed := false
 
 	for attempt := 0; attempt <= maxSSHAuthRetries; attempt++ {
 		termConn, dialErr = terminal.DialSSH(spec, prompter.cols, prompter.rows)
+		if dialErr != nil && !spec.LegacySSH && terminal.IsSSHAlgoMismatchError(dialErr) {
+			spec.LegacySSH = true
+			legacyFallbackUsed = true
+			_ = sendBinary([]byte(
+				"\r\n\x1b[33m[NetOps] 检测到老旧设备 SSH 密钥交换/加密算法不兼容，正在自动启用 Legacy 兼容模式重试...\x1b[0m\r\n",
+			))
+			termConn, dialErr = terminal.DialSSH(spec, prompter.cols, prompter.rows)
+		}
 		if dialErr == nil {
 			break
 		}
 		if !terminal.IsSSHAuthError(dialErr) || attempt >= maxSSHAuthRetries {
-			return nil, prompter.cols, prompter.rows, false, dialErr
+			return nil, prompter.cols, prompter.rows, sshDialOutcome{}, dialErr
 		}
 
 		retried = true
@@ -357,7 +386,7 @@ func (s *Server) dialSSHInteractive(
 		}
 		nextUser, pErr := prompter.Prompt(userPrompt, true)
 		if pErr != nil {
-			return nil, prompter.cols, prompter.rows, false, pErr
+			return nil, prompter.cols, prompter.rows, sshDialOutcome{}, pErr
 		}
 		if trimmed := strings.TrimSpace(nextUser); trimmed != "" {
 			spec.Username = trimmed
@@ -369,19 +398,24 @@ func (s *Server) dialSSHInteractive(
 		if spec.AuthType == "private_key" {
 			pp, ppErr := prompter.Prompt("Enter passphrase for private key: ", false)
 			if ppErr != nil {
-				return nil, prompter.cols, prompter.rows, false, ppErr
+				return nil, prompter.cols, prompter.rows, sshDialOutcome{}, ppErr
 			}
 			spec.Passphrase = pp
 		} else {
 			pw, pwErr := prompter.Prompt(fmt.Sprintf("%s@%s's password: ", spec.Username, spec.Host), false)
 			if pwErr != nil {
-				return nil, prompter.cols, prompter.rows, false, pwErr
+				return nil, prompter.cols, prompter.rows, sshDialOutcome{}, pwErr
 			}
 			spec.Password = pw
 		}
 	}
 
-	autoSaved := false
+	outcome := sshDialOutcome{
+		legacyEnabled: spec.LegacySSH,
+	}
+	savedCreds := false
+	savedLegacy := false
+
 	hasExistingSecret := origPassword != "" || origPassphrase != ""
 	if retried && spec.SessionID != nil && spec.AuthType != "interactive" && hasExistingSecret {
 		updatePW := spec.AuthType == "password" && spec.Password != ""
@@ -396,8 +430,7 @@ func (s *Server) dialSSHInteractive(
 		}
 		if encErr == nil {
 			if _, dbErr := s.store.UpdateSessionAuthCredentials(*spec.SessionID, spec.Username, updatePW, pwEnc, updatePP, ppEnc); dbErr == nil {
-				autoSaved = true
-				s.syncInventorySnapshots()
+				savedCreds = true
 				_ = sendBinary([]byte("\r\n\x1b[32m[NetOps] 登录成功，已自动将新凭据加密更新至该设备会话。\x1b[0m\r\n"))
 				_, _ = s.store.CreateAuditLog(&db.AuditLog{
 					UserID:   &u.ID,
@@ -415,7 +448,42 @@ func (s *Server) dialSSHInteractive(
 		}
 	}
 
-	return termConn, prompter.cols, prompter.rows, autoSaved, nil
+	if legacyFallbackUsed {
+		if spec.SessionID != nil {
+			if _, dbErr := s.store.UpdateSessionLegacySSH(*spec.SessionID, true); dbErr == nil {
+				savedLegacy = true
+				_ = sendBinary([]byte("\r\n\x1b[32m[NetOps] 已自动为该设备启用并保存「Legacy 老旧算法兼容」，下次直连将自动生效。\x1b[0m\r\n"))
+				_, _ = s.store.CreateAuditLog(&db.AuditLog{
+					UserID:   &u.ID,
+					Username: u.Username,
+					Action:   "session_update",
+					Target:   ticket.Target,
+					ClientIP: s.clientIP(r),
+					Detail:   "Auto-enabled legacy_ssh after successful SSH legacy algorithm fallback",
+				})
+			} else {
+				log.Printf("auto-save legacy_ssh for session %d failed: %v", *spec.SessionID, dbErr)
+			}
+		} else {
+			_ = sendBinary([]byte("\r\n\x1b[32m[NetOps] 已自动切换至 Legacy 兼容算法建立连接。\x1b[0m\r\n"))
+		}
+	}
+
+	if savedCreds || savedLegacy {
+		outcome.sessionUpdated = true
+		outcome.legacySaved = savedLegacy
+		switch {
+		case savedCreds && savedLegacy:
+			outcome.notice = "已自动保存更新后的凭据并开启 Legacy 老旧算法兼容"
+		case savedLegacy:
+			outcome.notice = "已自动为该设备开启并保存 Legacy 老旧算法兼容"
+		default:
+			outcome.notice = "已自动保存更新后的设备凭据"
+		}
+		s.syncInventorySnapshots()
+	}
+
+	return termConn, prompter.cols, prompter.rows, outcome, nil
 }
 
 type dbHostKeyVerifier struct {

@@ -19,8 +19,7 @@
         <button
           v-if="!collapsed"
           class="icon-btn"
-          :class="{ 'active-toggle': Boolean(localSyncState.boundFileName) }"
-          :title="importExportButtonTitle"
+          title="批量编辑 / 导入与导出（在线实时联动）"
           @click="$emit('open-import-export')"
         >
           ⇄
@@ -81,14 +80,18 @@
         </div>
       </div>
 
-      <div class="sidebar-tree">
+      <div
+        ref="sidebarTreeRef"
+        class="sidebar-tree"
+        :class="{ 'is-dragging': Boolean(dragState) }"
+        @dragstart.prevent
+        @click.capture="onTreeClickCapture"
+      >
         <div
           v-if="!batchMode && showRootDropZone"
+          data-drop-zone="root"
           class="drop-root-zone"
           :class="{ active: dragOverRoot }"
-          @dragover.prevent="dragOverRoot = true"
-          @dragleave="dragOverRoot = false"
-          @drop.prevent="onDropRoot"
         >
           {{ dragState?.kind === 'group' ? '📥 释放到此处设为「顶级分组」' : '📥 释放到此处移至「未分组会话」' }}
         </div>
@@ -101,7 +104,6 @@
           :session-tooltip="sessionTooltip"
           :drag-state="dragState"
           :drag-over-group-id="dragOverGroupId"
-          :can-drop-on-group="canDropOnGroup"
           :batch-mode="batchMode"
           :selected-ids="selectedIds"
           @toggle-group="toggleGroup"
@@ -115,22 +117,19 @@
           @delete-session="(s) => $emit('delete-session', s)"
           @toggle-select-session="toggleSelectSession"
           @toggle-select-group="toggleSelectGroup"
-          @drag-start-group="(id) => startDrag('group', id)"
-          @drag-start-session="(id) => startDrag('session', id)"
-          @drag-over-group="(id) => (dragOverGroupId = id)"
-          @drag-leave-group="onDragLeaveGroup"
-          @drop-on-group="onDropOnGroup"
-          @drag-end="clearDrag"
+          @pointer-down-group="onPointerDownGroup"
+          @pointer-down-session="onPointerDownSession"
         />
 
-        <div v-if="ungroupedSessions.length > 0 || (!batchMode && dragState?.kind === 'session')" class="tree-group">
+        <div
+          v-if="ungroupedSessions.length > 0 || (!batchMode && dragState?.kind === 'session')"
+          class="tree-group"
+          data-drop-zone="ungrouped"
+        >
           <div
             class="tree-group-header"
             :class="{ 'drop-target-active': !batchMode && dragOverUngrouped }"
             @click="ungroupedExpanded = !ungroupedExpanded"
-            @dragover="onDragOverUngrouped"
-            @dragleave="dragOverUngrouped = false"
-            @drop.prevent="onDropUngrouped"
           >
             <div class="tree-group-left is-root">
               <input
@@ -165,8 +164,7 @@
               @edit="(s) => $emit('edit-session', s)"
               @delete="(s) => $emit('delete-session', s)"
               @toggle-select="toggleSelectSession"
-              @drag-start="(id) => startDrag('session', id)"
-              @drag-end="clearDrag"
+              @pointer-down-session="onPointerDownSession"
             />
           </div>
         </div>
@@ -181,6 +179,20 @@
 
       <div class="sidebar-resizer" title="拖拽调整侧边栏宽度" @mousedown.prevent="startResize"></div>
     </template>
+
+    <Teleport to="body">
+      <div v-if="dragState" class="tree-drag-ghost" :style="dragGhostStyle">
+        <div class="tree-drag-ghost-title">
+          <span v-if="dragState.kind === 'session' && dragState.protocol" class="proto-pill" :class="dragState.protocol">
+            {{ dragState.protocol }}
+          </span>
+          <span v-else>📁</span>
+          <span class="tree-drag-ghost-name">{{ dragState.label }}</span>
+        </div>
+        <div v-if="dragTargetHint" class="tree-drag-ghost-target">{{ dragTargetHint }}</div>
+        <div v-else-if="dragState.sublabel" class="tree-drag-ghost-sub">{{ dragState.sublabel }}</div>
+      </div>
+    </Teleport>
   </aside>
 </template>
 
@@ -188,9 +200,8 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import SessionGroupNode, { type GroupTreeNode, type SidebarDragState } from './SessionGroupNode.vue';
 import SessionItemRow from './SessionItemRow.vue';
-import type { DeviceSession, SessionGroup } from '../types';
+import type { DeviceSession, ProtocolType, SessionGroup } from '../types';
 import { buildGroupPathMap } from '../utils/csv';
-import { localSyncState } from '../utils/localFileSync';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, terminalPrefs } from '../utils/terminalPrefs';
 
 const props = defineProps<{
@@ -214,6 +225,11 @@ const emit = defineEmits<{
   (e: 'open-import-export'): void;
 }>();
 
+const DRAG_THRESHOLD_PX = 6;
+const AUTO_SCROLL_EDGE_PX = 38;
+const AUTO_SCROLL_STEP_PX = 7;
+
+const sidebarTreeRef = ref<HTMLElement | null>(null);
 const collapsed = ref(false);
 const filterText = ref('');
 const ungroupedExpanded = ref(true);
@@ -224,23 +240,57 @@ const selectedIds = reactive(new Set<number>());
 const batchTargetGroup = ref('__UNGROUPED__');
 
 const dragState = ref<SidebarDragState | null>(null);
+const dragPos = reactive({ x: 0, y: 0 });
 const dragOverGroupId = ref<number | null>(null);
 const dragOverUngrouped = ref(false);
 const dragOverRoot = ref(false);
 
-const importExportButtonTitle = computed(() => {
-  if (!localSyncState.boundFileName) {
-    return '批量导入 / 导出与文件反向同步';
-  }
-  const perm = localSyncState.permissionState === 'granted' ? '自动回写中' : '需点击恢复写入授权';
-  return `批量导入 / 导出（已绑定 ${localSyncState.boundFileName}，${perm}）`;
-});
+interface PendingPointerDrag {
+  kind: 'group' | 'session';
+  id: number;
+  label: string;
+  sublabel: string;
+  protocol?: ProtocolType;
+  startX: number;
+  startY: number;
+}
+
+let pendingDrag: PendingPointerDrag | null = null;
+let suppressNextClick = false;
+let suppressClickTimer: number | null = null;
+let hoverExpandTimer: number | null = null;
+let hoverExpandGroupId: number | null = null;
+let autoScrollDir = 0;
+let autoScrollRaf: number | null = null;
 
 const groupMoveOptions = computed(() => {
   const pathMap = buildGroupPathMap(props.groups);
   return props.groups
     .map((g) => ({ id: g.id, path: pathMap.get(g.id) || g.name }))
     .sort((a, b) => a.path.localeCompare(b.path));
+});
+
+const dragGhostStyle = computed(() => {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.max(8, Math.min(vw - 240, dragPos.x + 14));
+  const top = Math.max(8, Math.min(vh - 68, dragPos.y + 12));
+  return { left: `${left}px`, top: `${top}px` };
+});
+
+const dragTargetHint = computed(() => {
+  if (!dragState.value) return '';
+  if (dragOverRoot.value) {
+    return dragState.value.kind === 'group' ? '→ 设为顶级分组' : '→ 移至「未分组会话」';
+  }
+  if (dragOverUngrouped.value) {
+    return '→ 移至「未分组会话」';
+  }
+  if (dragOverGroupId.value !== null) {
+    const g = props.groups.find((x) => x.id === dragOverGroupId.value);
+    if (g) return `→ 移入「${g.name}」`;
+  }
+  return '';
 });
 
 watch(
@@ -258,7 +308,7 @@ function toggleBatchMode() {
   if (!batchMode.value) {
     selectedIds.clear();
   } else {
-    clearDrag();
+    cancelPointerDrag();
   }
 }
 
@@ -308,18 +358,6 @@ const showRootDropZone = computed(() => {
   return Boolean(s && s.group_id !== null);
 });
 
-function startDrag(kind: 'group' | 'session', id: number) {
-  if (batchMode.value) return;
-  dragState.value = { kind, id };
-}
-
-function clearDrag() {
-  dragState.value = null;
-  dragOverGroupId.value = null;
-  dragOverUngrouped.value = false;
-  dragOverRoot.value = false;
-}
-
 function canDropOnGroup(targetGroupId: number): boolean {
   const ds = dragState.value;
   if (!ds) return false;
@@ -346,52 +384,250 @@ function canDropOnGroup(targetGroupId: number): boolean {
   return true;
 }
 
-function onDragLeaveGroup(groupId: number) {
-  if (dragOverGroupId.value === groupId) {
-    dragOverGroupId.value = null;
+function clearHoverExpandTimer() {
+  if (hoverExpandTimer !== null) {
+    window.clearTimeout(hoverExpandTimer);
+    hoverExpandTimer = null;
+  }
+  hoverExpandGroupId = null;
+}
+
+function stopAutoScroll() {
+  autoScrollDir = 0;
+  if (autoScrollRaf !== null) {
+    window.cancelAnimationFrame(autoScrollRaf);
+    autoScrollRaf = null;
   }
 }
 
-function onDropOnGroup(targetGroupId: number) {
-  const ds = dragState.value;
-  clearDrag();
-  if (!ds) return;
-  collapsedGroupIds.delete(targetGroupId);
-  if (ds.kind === 'session') {
-    emit('move-session', ds.id, targetGroupId);
+function stepAutoScroll() {
+  if (!dragState.value || autoScrollDir === 0 || !sidebarTreeRef.value) {
+    autoScrollRaf = null;
+    return;
+  }
+  sidebarTreeRef.value.scrollTop += autoScrollDir * AUTO_SCROLL_STEP_PX;
+  updateDropTargetAt(dragPos.x, dragPos.y);
+  autoScrollRaf = window.requestAnimationFrame(stepAutoScroll);
+}
+
+function updateAutoScroll(clientY: number) {
+  const el = sidebarTreeRef.value;
+  if (!el) {
+    stopAutoScroll();
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  if (clientY < rect.top + AUTO_SCROLL_EDGE_PX && clientY >= rect.top - 24) {
+    autoScrollDir = -1;
+  } else if (clientY > rect.bottom - AUTO_SCROLL_EDGE_PX && clientY <= rect.bottom + 24) {
+    autoScrollDir = 1;
   } else {
-    emit('move-group', ds.id, targetGroupId);
+    stopAutoScroll();
+    return;
+  }
+  if (autoScrollRaf === null) {
+    autoScrollRaf = window.requestAnimationFrame(stepAutoScroll);
   }
 }
 
-function onDragOverUngrouped(e: DragEvent) {
+function updateDropTargetAt(clientX: number, clientY: number) {
+  dragOverRoot.value = false;
+  dragOverUngrouped.value = false;
+  dragOverGroupId.value = null;
+
+  const ds = dragState.value;
+  if (!ds) return;
+
+  const hit = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  if (!hit) {
+    clearHoverExpandTimer();
+    return;
+  }
+
+  const rootZone = hit.closest('[data-drop-zone="root"]');
+  if (rootZone && showRootDropZone.value) {
+    dragOverRoot.value = true;
+    clearHoverExpandTimer();
+    return;
+  }
+
+  const ungroupedZone = hit.closest('[data-drop-zone="ungrouped"]');
+  if (ungroupedZone && ds.kind === 'session') {
+    const s = props.sessions.find((x) => x.id === ds.id);
+    if (s && s.group_id !== null) {
+      dragOverUngrouped.value = true;
+    }
+    clearHoverExpandTimer();
+    return;
+  }
+
+  const groupEl = hit.closest('[data-drop-group-id]') as HTMLElement | null;
+  if (groupEl) {
+    const gid = Number(groupEl.dataset.dropGroupId);
+    if (Number.isFinite(gid) && canDropOnGroup(gid)) {
+      dragOverGroupId.value = gid;
+      if (collapsedGroupIds.has(gid)) {
+        if (hoverExpandGroupId !== gid) {
+          clearHoverExpandTimer();
+          hoverExpandGroupId = gid;
+          hoverExpandTimer = window.setTimeout(() => {
+            collapsedGroupIds.delete(gid);
+            hoverExpandTimer = null;
+          }, 550);
+        }
+      } else {
+        clearHoverExpandTimer();
+      }
+      return;
+    }
+  }
+
+  clearHoverExpandTimer();
+}
+
+function detachDragListeners() {
+  window.removeEventListener('pointermove', onWindowPointerMove);
+  window.removeEventListener('pointerup', onWindowPointerUp);
+  window.removeEventListener('pointercancel', cancelPointerDrag);
+  window.removeEventListener('keydown', onDragKeydown);
+  window.removeEventListener('blur', cancelPointerDrag);
+}
+
+function resetDragVisuals() {
+  pendingDrag = null;
+  dragState.value = null;
+  dragOverGroupId.value = null;
+  dragOverUngrouped.value = false;
+  dragOverRoot.value = false;
+  clearHoverExpandTimer();
+  stopAutoScroll();
+  if (!resizingSidebar) {
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+  }
+}
+
+function cancelPointerDrag() {
+  detachDragListeners();
+  resetDragVisuals();
+}
+
+function onDragKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    cancelPointerDrag();
+  }
+}
+
+function onWindowPointerMove(e: PointerEvent) {
+  if (!pendingDrag) return;
+  if (!dragState.value) {
+    const dist = Math.hypot(e.clientX - pendingDrag.startX, e.clientY - pendingDrag.startY);
+    if (dist < DRAG_THRESHOLD_PX) return;
+    dragState.value = {
+      kind: pendingDrag.kind,
+      id: pendingDrag.id,
+      label: pendingDrag.label,
+      sublabel: pendingDrag.sublabel,
+      protocol: pendingDrag.protocol,
+    };
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+    window.getSelection()?.removeAllRanges();
+  }
+
+  dragPos.x = e.clientX;
+  dragPos.y = e.clientY;
+  updateDropTargetAt(e.clientX, e.clientY);
+  updateAutoScroll(e.clientY);
+}
+
+function onWindowPointerUp() {
+  const active = dragState.value;
+  const overRoot = dragOverRoot.value;
+  const overUngrouped = dragOverUngrouped.value;
+  const overGroupId = dragOverGroupId.value;
+
+  detachDragListeners();
+  resetDragVisuals();
+
+  if (!active) return;
+
+  suppressNextClick = true;
+  if (suppressClickTimer !== null) {
+    window.clearTimeout(suppressClickTimer);
+  }
+  suppressClickTimer = window.setTimeout(() => {
+    suppressNextClick = false;
+    suppressClickTimer = null;
+  }, 150);
+
+  if (overRoot) {
+    if (active.kind === 'group') {
+      emit('move-group', active.id, null);
+    } else {
+      emit('move-session', active.id, null);
+    }
+    return;
+  }
+
+  if (overUngrouped && active.kind === 'session') {
+    emit('move-session', active.id, null);
+    return;
+  }
+
+  if (overGroupId !== null) {
+    collapsedGroupIds.delete(overGroupId);
+    if (active.kind === 'session') {
+      emit('move-session', active.id, overGroupId);
+    } else {
+      emit('move-group', active.id, overGroupId);
+    }
+  }
+}
+
+function beginPendingDrag(info: PendingPointerDrag) {
   if (batchMode.value) return;
-  const ds = dragState.value;
-  if (!ds || ds.kind !== 'session') return;
-  const s = props.sessions.find((x) => x.id === ds.id);
-  if (!s || s.group_id === null) return;
+  cancelPointerDrag();
+  pendingDrag = info;
+  window.addEventListener('pointermove', onWindowPointerMove);
+  window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointercancel', cancelPointerDrag);
+  window.addEventListener('keydown', onDragKeydown);
+  window.addEventListener('blur', cancelPointerDrag);
+}
+
+function onPointerDownSession(sess: DeviceSession, e: PointerEvent) {
+  beginPendingDrag({
+    kind: 'session',
+    id: sess.id,
+    label: sess.name,
+    sublabel: `${sess.host}:${sess.port}`,
+    protocol: sess.protocol,
+    startX: e.clientX,
+    startY: e.clientY,
+  });
+}
+
+function onPointerDownGroup(group: SessionGroup, e: PointerEvent) {
+  beginPendingDrag({
+    kind: 'group',
+    id: group.id,
+    label: group.name,
+    sublabel: '拖拽调整分组层级',
+    startX: e.clientX,
+    startY: e.clientY,
+  });
+}
+
+function onTreeClickCapture(e: MouseEvent) {
+  if (!suppressNextClick) return;
+  suppressNextClick = false;
+  if (suppressClickTimer !== null) {
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+  }
   e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  dragOverUngrouped.value = true;
-}
-
-function onDropUngrouped() {
-  const ds = dragState.value;
-  clearDrag();
-  if (ds && ds.kind === 'session') {
-    emit('move-session', ds.id, null);
-  }
-}
-
-function onDropRoot() {
-  const ds = dragState.value;
-  clearDrag();
-  if (!ds) return;
-  if (ds.kind === 'group') {
-    emit('move-group', ds.id, null);
-  } else {
-    emit('move-session', ds.id, null);
-  }
+  e.stopPropagation();
 }
 
 function isExpanded(groupId: number): boolean {
@@ -477,19 +713,19 @@ const allUngroupedSelected = computed(
 );
 const someUngroupedSelected = computed(() => ungroupedSessionIds.value.some((id) => selectedIds.has(id)));
 
-let dragging = false;
+let resizingSidebar = false;
 let startX = 0;
 let startWidth = 280;
 
 function onMouseMove(e: MouseEvent) {
-  if (!dragging) return;
+  if (!resizingSidebar) return;
   const next = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, startWidth + (e.clientX - startX)));
   terminalPrefs.sidebarWidth = next;
 }
 
 function onMouseUp() {
-  if (!dragging) return;
-  dragging = false;
+  if (!resizingSidebar) return;
+  resizingSidebar = false;
   document.body.style.cursor = '';
   document.body.style.userSelect = '';
   window.removeEventListener('mousemove', onMouseMove);
@@ -497,7 +733,7 @@ function onMouseUp() {
 }
 
 function startResize(e: MouseEvent) {
-  dragging = true;
+  resizingSidebar = true;
   startX = e.clientX;
   startWidth = terminalPrefs.sidebarWidth;
   document.body.style.cursor = 'col-resize';
@@ -508,5 +744,10 @@ function startResize(e: MouseEvent) {
 
 onBeforeUnmount(() => {
   onMouseUp();
+  cancelPointerDrag();
+  if (suppressClickTimer !== null) {
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+  }
 });
 </script>

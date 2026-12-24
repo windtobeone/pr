@@ -12,11 +12,19 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-var ErrSSHAuthFailed = errors.New("ssh authentication failed")
+var (
+	ErrSSHAuthFailed   = errors.New("ssh authentication failed")
+	ErrSSHAlgoMismatch = errors.New("ssh algorithm negotiation failed")
+)
 
 // IsSSHAuthError reports whether an error indicates SSH credential authentication failure.
 func IsSSHAuthError(err error) bool {
 	return errors.Is(err, ErrSSHAuthFailed) || (err != nil && strings.Contains(err.Error(), "unable to authenticate"))
+}
+
+// IsSSHAlgoMismatchError reports whether an error indicates SSH KEX/cipher/MAC/hostkey algorithm negotiation failure.
+func IsSSHAlgoMismatchError(err error) bool {
+	return errors.Is(err, ErrSSHAlgoMismatch) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "no common algorithm"))
 }
 
 // SSHClient wraps an active SSH PTY shell session as a TerminalConn.
@@ -110,6 +118,9 @@ func DialSSH(spec ConnectionSpec, cols, rows int) (*SSHClient, error) {
 	if err != nil {
 		if strings.Contains(err.Error(), "unable to authenticate") {
 			return nil, fmt.Errorf("%w: ssh dial %s: %v", ErrSSHAuthFailed, addr, err)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "no common algorithm") {
+			return nil, fmt.Errorf("%w: ssh dial %s: %v", ErrSSHAlgoMismatch, addr, err)
 		}
 		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}

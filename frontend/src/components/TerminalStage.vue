@@ -193,6 +193,7 @@
           @search-results="handleSearchResults"
           @open-context-menu="openTerminalContextMenu"
           @session-updated="$emit('session-updated')"
+          @legacy-enabled="(id) => $emit('tab-legacy-enabled', id)"
           @notice="showHudNotice"
         />
       </Teleport>
@@ -230,6 +231,7 @@ const emit = defineEmits<{
   (e: 'select-all-multiexec', checked: boolean): void;
   (e: 'refresh-commands'): void;
   (e: 'session-updated'): void;
+  (e: 'tab-legacy-enabled', tabId: string): void;
 }>();
 
 interface ContextMenuState {

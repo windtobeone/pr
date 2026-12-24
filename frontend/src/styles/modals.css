@@ -224,6 +224,15 @@
   background: var(--bg-ribbon);
   position: sticky;
   top: 0;
+  z-index: 1;
+}
+
+.inventory-editor-textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-x: auto;
 }
 
 .transcript-pre {

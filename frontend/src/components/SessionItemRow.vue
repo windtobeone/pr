@@ -1,13 +1,15 @@
 <template>
   <div
     class="tree-item"
-    :class="{ 'dragging-item': dragging, 'batch-selected': batchMode && selected }"
-    :draggable="!batchMode"
+    :class="{
+      'dragging-item': dragging,
+      'batch-selected': batchMode && selected,
+      'is-draggable-card': !batchMode,
+    }"
     :title="tooltip"
+    @pointerdown="onPointerDown"
     @click="onRowClick"
     @dblclick="!batchMode && $emit('connect', session)"
-    @dragstart.stop="onDragStart"
-    @dragend="$emit('drag-end')"
   >
     <div class="tree-item-main">
       <input
@@ -29,7 +31,7 @@
         <div v-if="session.notes" class="tree-item-notes">📝 {{ session.notes }}</div>
       </div>
     </div>
-    <div v-if="!batchMode" class="tree-item-actions" @click.stop>
+    <div v-if="!batchMode" class="tree-item-actions" @pointerdown.stop @click.stop>
       <button class="icon-btn" title="连接" @click="$emit('connect', session)">▶</button>
       <button class="icon-btn" title="克隆此设备" @click="$emit('clone', session)">❐</button>
       <button class="icon-btn" title="编辑" @click="$emit('edit', session)">✎</button>
@@ -55,8 +57,7 @@ const emit = defineEmits<{
   (e: 'edit', session: DeviceSession): void;
   (e: 'delete', session: DeviceSession): void;
   (e: 'toggle-select', sessionId: number): void;
-  (e: 'drag-start', sessionId: number): void;
-  (e: 'drag-end'): void;
+  (e: 'pointer-down-session', session: DeviceSession, event: PointerEvent): void;
 }>();
 
 function onRowClick() {
@@ -65,15 +66,10 @@ function onRowClick() {
   }
 }
 
-function onDragStart(e: DragEvent) {
-  if (props.batchMode) {
-    e.preventDefault();
-    return;
-  }
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', `session:${props.session.id}`);
-  }
-  emit('drag-start', props.session.id);
+function onPointerDown(e: PointerEvent) {
+  if (props.batchMode || e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('button, input, a, select, textarea')) return;
+  emit('pointer-down-session', props.session, e);
 }
 </script>

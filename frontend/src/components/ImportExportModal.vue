@@ -1,8 +1,8 @@
 <template>
   <div class="modal-backdrop" @click.self="$emit('close')" @keydown.esc.prevent="$emit('close')">
-    <div class="modal-card wide" style="max-width: 860px">
+    <div class="modal-card wide" style="max-width: 920px">
       <div class="modal-header">
-        <h3>⇄ 批量导入 / 导出与文件反向同步</h3>
+        <h3>⇄ 批量编辑 / 导入与导出（在线实时联动）</h3>
         <button class="icon-btn" type="button" @click="$emit('close')">✕</button>
       </div>
 
@@ -10,101 +10,201 @@
         <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
         <div v-if="infoMsg" class="alert-info">{{ infoMsg }}</div>
 
-        <!-- Export & Load Section -->
+        <!-- Export & File Load Section -->
         <div
-          style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px"
+          style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px"
         >
-          <strong>1. 导出设备清单（密码与私钥自动脱敏，安全备份）</strong>
-          <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+            <strong>1. 导出备份 / 读取外部清单</strong>
+            <span style="font-size: 11px; color: var(--text-muted)">
+              导出自动脱敏密码与私钥 · 宿主机同步镜像于 <code>DATA_DIR/inventory.{json,csv}</code>
+            </span>
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
             <button class="btn btn-sm" type="button" @click="exportJSON">导出 JSON 备份</button>
             <button class="btn btn-sm" type="button" @click="exportCSV">导出 CSV 表格 (Excel 兼容)</button>
-            <button class="btn btn-sm" type="button" @click="downloadTemplate">下载 CSV 导入模板</button>
-            <button class="btn btn-sm" type="button" @click="loadCurrentIntoEditor('csv')">载入当前 CSV 到下方编辑</button>
-            <button class="btn btn-sm" type="button" @click="loadCurrentIntoEditor('json')">载入当前 JSON 到下方编辑</button>
+            <button class="btn btn-sm" type="button" @click="downloadTemplate">下载 CSV 模板</button>
+            <label class="btn btn-sm" style="cursor: pointer">
+              从本地文件导入 (.csv/.json)
+              <input type="file" accept=".csv,.json,.txt" style="display: none" @change="onFilePicked" />
+            </label>
           </div>
         </div>
 
-        <!-- Import Section -->
+        <!-- Live Bidirectional Editor Section -->
         <div
           style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px"
         >
           <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap">
             <div>
-              <strong>2. 批量导入 / 按 IP 智能更新设备</strong>
+              <strong>2. 在线联动编辑台（自动读取左侧设备树）</strong>
               <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px">
-                支持 CSV 或 JSON；分组路径用 <code>/</code> 分隔多级目录，留空归入未分组。开启按 IP 更新时，导回修改后的清单可直接原地修改名称/分组/备注等信息且保留原已存密码。
+                打开即自动将左侧分组与设备生成为可编辑文本；直接批量改名、调分组、改备注后点应用即可按 IP 原地回写并保留原密码。
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-              <button class="btn btn-sm" type="button" @click="fillCSVExample">填入 CSV 示例</button>
-              <button class="btn btn-sm" type="button" @click="fillJSONExample">填入 JSON 示例</button>
-              <button class="btn btn-sm" type="button" @click="showFormatGuide = !showFormatGuide">
-                {{ showFormatGuide ? '收起格式示例' : '查看格式示例' }}
+              <div class="split-group" role="group" aria-label="编辑器格式切换">
+                <button
+                  type="button"
+                  class="split-btn"
+                  :class="{ active: editorFormat === 'csv' }"
+                  @click="switchEditorFormat('csv')"
+                >
+                  CSV 表格
+                </button>
+                <button
+                  type="button"
+                  class="split-btn"
+                  :class="{ active: editorFormat === 'json' }"
+                  @click="switchEditorFormat('json')"
+                >
+                  JSON 清单
+                </button>
+              </div>
+              <button
+                class="btn btn-sm"
+                type="button"
+                :disabled="sessions.length === 0"
+                @click="reloadFromSidebar(true)"
+              >
+                ↻ 重载当前设备
               </button>
-              <label class="btn btn-sm" style="cursor: pointer">
-                选择本地文件
-                <input type="file" accept=".csv,.json,.txt" style="display: none" @change="onFilePicked" />
-              </label>
+              <button class="btn btn-sm" type="button" @click="fillExample">填入示例</button>
+              <button class="btn btn-sm" type="button" @click="showFormatGuide = !showFormatGuide">
+                {{ showFormatGuide ? '收起说明' : '格式说明' }}
+              </button>
             </div>
           </div>
-
-          <label class="checkbox-row" style="font-size: 12px">
-            <input v-model="upsertByHost" type="checkbox" />
-            <span>
-              <strong>按 IP 智能识别更新（推荐）</strong>：先按 <code>IP + 协议 + 端口</code> 匹配，未命中且库内该 IP 唯一时直接按 <code>IP</code> 更新全部信息；导入密码留空则保留原密码不清空
-            </span>
-          </label>
 
           <div
             v-if="showFormatGuide"
             style="background: var(--bg-app); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 11.5px"
           >
             <div style="color: var(--text-secondary)">
-              仅 <code>host</code> 必填，其余字段均有默认值（<code>protocol</code> 默认 <code>ssh</code>、<code>port</code> 默认 <code>22/23</code>、<code>encoding</code> 默认 <code>utf-8</code>；布尔值支持 <code>1/0</code> 或 <code>true/false</code>）：
+              仅 <code>host</code> 必填，其余字段均有默认值（<code>protocol</code> 默认 <code>ssh</code>、<code>port</code> 默认 <code>22/23</code>、<code>encoding</code> 默认 <code>utf-8</code>；布尔值支持 <code>1/0</code> 或 <code>true/false</code>；分组路径用 <code>/</code> 分隔多级目录，留空归入未分组；<code>password</code> 列留空或不写则保留原已存密码）。
             </div>
             <div>
               <div style="color: var(--text-note); font-weight: 600; margin-bottom: 3px">CSV 格式示例：</div>
-              <pre class="transcript-pre" style="max-height: 110px">{{ csvExampleDisplay }}</pre>
+              <pre class="transcript-pre" style="max-height: 96px">{{ csvExampleDisplay }}</pre>
             </div>
             <div>
               <div style="color: var(--text-note); font-weight: 600; margin-bottom: 3px">JSON 格式示例：</div>
-              <pre class="transcript-pre" style="max-height: 140px">{{ jsonExampleDisplay }}</pre>
+              <pre class="transcript-pre" style="max-height: 130px">{{ jsonExampleDisplay }}</pre>
             </div>
           </div>
 
           <textarea
             v-model="rawText"
-            class="input-field"
-            rows="5"
+            class="input-field inventory-editor-textarea"
+            rows="8"
+            spellcheck="false"
             :placeholder="textareaPlaceholder"
           ></textarea>
 
-          <div style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); flex-wrap: wrap; gap: 8px">
-            <span>
-              当前解析预览：<strong>{{ parsedItems.length }}</strong> 台设备
-              <template v-if="parsedItems.length > 0 && upsertByHost">
-                （新增 <strong style="color: var(--success-text)">{{ previewStats.create }}</strong> · 按 IP 更新
-                <strong style="color: var(--warning-text)">{{ previewStats.update }}</strong>）
-              </template>
-              <span v-if="parseFormatError" style="color: var(--danger-text); margin-left: 8px">（{{ parseFormatError }}）</span>
-            </span>
-            <div style="display: flex; gap: 6px">
-              <button v-if="rawText.trim()" class="btn btn-sm" type="button" @click="rawText = ''">清空</button>
-              <button
-                class="btn btn-primary btn-sm"
-                type="button"
-                :disabled="importing || parsedItems.length === 0"
-                @click="runImport"
-              >
-                {{ importing ? '导入中...' : upsertByHost ? '开始智能导入 / 更新' : '开始纯新增导入' }}
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <label class="checkbox-row" style="font-size: 12px">
+              <input v-model="upsertByHost" type="checkbox" />
+              <span>
+                <strong>按 IP 智能识别更新（推荐）</strong>：先按 <code>IP + 协议 + 端口</code> 匹配，未命中且库内该 IP 唯一时直接按 <code>IP</code> 原地更新全部信息；未填密码则保留原密码不清空
+              </span>
+            </label>
+
+            <label
+              class="checkbox-row"
+              style="font-size: 12px"
+              :style="{ opacity: upsertByHost ? 1 : 0.55 }"
+            >
+              <input v-model="pruneMissing" type="checkbox" :disabled="!upsertByHost" />
+              <span>
+                <strong>完全同步模式</strong>：自动删除左侧存在但上方文本中已删掉的设备
+                <span
+                  v-if="upsertByHost && pruneMissing && missingSessions.length > 0"
+                  class="badge-2fa danger"
+                  style="margin-left: 4px"
+                >
+                  将删除 {{ missingSessions.length }} 台
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <!-- Inline confirmation box when prune_missing will delete devices -->
+          <div
+            v-if="confirmingPrune && missingSessions.length > 0"
+            class="alert-error"
+            style="display: flex; flex-direction: column; gap: 8px"
+          >
+            <div>
+              <strong>⚠ 确认执行完全同步？</strong> 以下 <strong>{{ missingSessions.length }}</strong> 台设备未出现在上方文本中，将被永久删除：
+            </div>
+            <div style="font-size: 11.5px; line-height: 1.5; max-height: 90px; overflow: auto">
+              <span v-for="(s, i) in missingSessions" :key="s.id">
+                <code>{{ s.name }} ({{ s.host }}:{{ s.port }})</code><template v-if="i < missingSessions.length - 1">、</template>
+              </span>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end">
+              <button class="btn btn-sm" type="button" :disabled="importing" @click="confirmingPrune = false">
+                取消
+              </button>
+              <button class="btn btn-danger btn-sm" type="button" :disabled="importing" @click="executeImport">
+                {{ importing ? '同步中...' : `确认删除这 ${missingSessions.length} 台并同步` }}
               </button>
             </div>
           </div>
 
-          <!-- Parsed Preview Table -->
           <div
-            v-if="parsedItems.length > 0"
-            style="max-height: 170px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 6px"
+            style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); flex-wrap: wrap; gap: 8px"
+          >
+            <span>
+              当前解析：<strong>{{ parsedItems.length }}</strong> 台设备
+              <template v-if="parsedItems.length > 0 && upsertByHost">
+                （新增 <strong style="color: var(--success-text)">{{ previewStats.create }}</strong> · 变更
+                <strong style="color: var(--warning-text)">{{ previewStats.changed }}</strong> · 未变
+                <strong>{{ previewStats.unchanged }}</strong>
+                <template v-if="pruneMissing && missingSessions.length > 0">
+                  · 将删除 <strong style="color: var(--danger-text)">{{ missingSessions.length }}</strong>
+                </template>
+                ）
+              </template>
+              <span v-if="parseFormatError" style="color: var(--danger-text); margin-left: 8px">
+                （{{ parseFormatError }}）
+              </span>
+            </span>
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+              <div v-if="allPreviewRows.length > 0" class="split-group" role="group" aria-label="预览过滤">
+                <button
+                  type="button"
+                  class="split-btn"
+                  :class="{ active: !onlyShowDiff }"
+                  @click="onlyShowDiff = false"
+                >
+                  全部 ({{ allPreviewRows.length }})
+                </button>
+                <button
+                  type="button"
+                  class="split-btn"
+                  :class="{ active: onlyShowDiff }"
+                  @click="onlyShowDiff = true"
+                >
+                  仅看变动 ({{ diffPreviewCount }})
+                </button>
+              </div>
+              <button v-if="rawText.trim()" class="btn btn-sm" type="button" @click="rawText = ''">清空</button>
+              <button
+                class="btn btn-primary btn-sm"
+                type="button"
+                :disabled="importing || parsedItems.length === 0 || Boolean(parseFormatError)"
+                @click="onClickApply"
+              >
+                {{ applyButtonText }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Full Scrollable Parsed Preview Table (no row cap) -->
+          <div
+            v-if="allPreviewRows.length > 0"
+            style="max-height: 260px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 6px"
           >
             <table class="audit-table">
               <thead>
@@ -120,108 +220,50 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(row, idx) in previewRows" :key="idx">
-                  <td>
-                    <span v-if="row.matched" class="badge-2fa off" :title="`将按 IP 更新原设备: ${row.matched.name}`">
-                      更新
-                    </span>
-                    <span v-else class="badge-2fa on">新增</span>
+                <tr v-if="displayedPreviewRows.length === 0">
+                  <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 14px">
+                    当前文本与左侧设备列表完全一致，无变动项
                   </td>
-                  <td>{{ row.item.group_path || '（未分组）' }}</td>
-                  <td>
-                    {{ row.item.name || row.item.host || '-' }}
+                </tr>
+                <tr
+                  v-for="row in displayedPreviewRows"
+                  :key="row.key"
+                  :style="row.action === 'delete' ? { background: 'var(--danger-bg)' } : undefined"
+                >
+                  <td style="white-space: nowrap">
+                    <span v-if="row.action === 'create'" class="badge-2fa on">新增</span>
                     <span
-                      v-if="row.matched && row.matched.name !== (row.item.name || row.item.host)"
+                      v-else-if="row.action === 'update'"
+                      class="badge-2fa off"
+                      :title="`将按 IP 更新（变更字段：${row.changedFields.join('、')}）`"
+                    >
+                      变更
+                    </span>
+                    <span v-else-if="row.action === 'delete'" class="badge-2fa danger" title="完全同步模式将删除此设备">
+                      将删除
+                    </span>
+                    <span v-else class="mini-tag" title="与现有配置一致">未变</span>
+                  </td>
+                  <td>{{ row.groupPath || '（未分组）' }}</td>
+                  <td>
+                    {{ row.name || row.host || '-' }}
+                    <span
+                      v-if="row.prevName && row.prevName !== (row.name || row.host)"
                       style="font-size: 11px; color: var(--text-muted)"
                     >
-                      (原: {{ row.matched.name }})
+                      (原: {{ row.prevName }})
                     </span>
                   </td>
-                  <td><code>{{ row.item.protocol }}</code></td>
-                  <td>{{ row.item.host }}:{{ row.item.port }}</td>
-                  <td>{{ row.item.username || '-' }}</td>
-                  <td>{{ row.item.encoding }}</td>
-                  <td>{{ row.item.notes || '-' }}</td>
-                </tr>
-                <tr v-if="parsedItems.length > previewRows.length">
-                  <td colspan="8" style="text-align: center; color: var(--text-muted)">
-                    ... 另有 {{ parsedItems.length - previewRows.length }} 台设备待处理
+                  <td>
+                    <code>{{ row.protocol }}</code>
                   </td>
+                  <td>{{ row.host }}:{{ row.port }}</td>
+                  <td>{{ row.username || '-' }}</td>
+                  <td>{{ row.encoding }}</td>
+                  <td>{{ row.notes || '-' }}</td>
                 </tr>
               </tbody>
             </table>
-          </div>
-        </div>
-
-        <!-- Reverse Sync Section -->
-        <div
-          style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px"
-        >
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-            <strong>3. 反向联动：左侧修改自动映射到 JSON / CSV 文件</strong>
-            <span
-              v-if="localSyncState.boundFileName"
-              class="badge-2fa"
-              :class="localSyncState.permissionState === 'granted' ? 'on' : 'off'"
-            >
-              {{ localSyncState.permissionState === 'granted' ? '本地自动同步中' : '需点击恢复写入授权' }}
-            </span>
-          </div>
-
-          <div style="font-size: 11.5px; color: var(--text-muted); line-height: 1.5">
-            • <strong>服务端自动镜像（已始终开启）</strong>：每次在左侧增删改设备、拖拽分组或批量操作，宿主机自动实时同步脱敏快照至
-            <code>DATA_DIR/inventory.json</code> 与 <code>DATA_DIR/inventory.csv</code>。<br />
-            • <strong>电脑本地文件直连回写（Chrome / Edge HTTPS）</strong>：绑定你电脑上的 CSV 或 JSON 后，左侧任何修改会自动覆写回该本地文件（若原文件含 <code>password</code> 列将按 IP 保留原密码不被清空）。
-          </div>
-
-          <div v-if="localSyncState.supported" style="display: flex; flex-direction: column; gap: 8px">
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
-              <button class="btn btn-sm" type="button" @click="onBindExistingLocal">🔗 绑定已有本地 CSV/JSON</button>
-              <button class="btn btn-sm" type="button" @click="onBindNewLocal('csv')">💾 新建并绑定 CSV</button>
-              <button class="btn btn-sm" type="button" @click="onBindNewLocal('json')">💾 新建并绑定 JSON</button>
-              <template v-if="localSyncState.boundFileName">
-                <button
-                  v-if="localSyncState.permissionState !== 'granted'"
-                  class="btn btn-primary btn-sm"
-                  type="button"
-                  @click="onRestorePermission"
-                >
-                  🔓 恢复写入授权
-                </button>
-                <button class="btn btn-sm" type="button" @click="onLoadFromBoundFile">⬇ 从绑定文件读取预览</button>
-                <button class="btn btn-sm" type="button" :disabled="localSyncState.syncing" @click="onSyncNowToBoundFile">
-                  {{ localSyncState.syncing ? '写入中...' : '⬆ 立即写回本地文件' }}
-                </button>
-                <button class="btn btn-danger btn-sm" type="button" @click="onUnbindLocal">解除绑定</button>
-              </template>
-            </div>
-
-            <div
-              v-if="localSyncState.boundFileName"
-              style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary)"
-            >
-              <span>
-                当前绑定：<code>{{ localSyncState.boundFileName }}</code>
-                <span v-if="localSyncState.lastSyncedAt" style="margin-left: 8px; color: var(--text-muted)">
-                  上次同步: {{ localSyncState.lastSyncedAt }}
-                </span>
-              </span>
-              <label class="checkbox-row" style="font-size: 12px">
-                <input
-                  type="checkbox"
-                  :checked="localSyncState.autoWriteEnabled"
-                  @change="setLocalAutoWrite(($event.target as HTMLInputElement).checked)"
-                />
-                <span>左侧发生修改时自动实时回写</span>
-              </label>
-            </div>
-            <div v-if="localSyncState.lastError" style="font-size: 11.5px; color: var(--danger-text)">
-              本地同步提示：{{ localSyncState.lastError }}
-            </div>
-          </div>
-
-          <div v-else style="font-size: 12px; color: var(--text-muted)">
-            当前浏览器不支持 File System Access API 本地直接覆写（请使用桌面版 Chrome / Edge 并通过 HTTPS 访问，或直接使用上方手动导出与宿主机 <code>DATA_DIR/inventory.{json,csv}</code> 自动镜像）。
           </div>
         </div>
       </div>
@@ -234,25 +276,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { api, ApiError } from '../api/client';
 import {
+  buildGroupPathMap,
   CSV_TEMPLATE_SAMPLE,
+  exportItemsToCSV,
+  exportItemsToEditableJSON,
   exportSessionsToCSV,
+  exportSessionsToEditableJSON,
   matchImportUpsertTarget,
   parseImportContent,
 } from '../utils/csv';
-import {
-  bindExistingLocalFile,
-  bindNewLocalFile,
-  localSyncState,
-  readBoundLocalFileText,
-  restoreBoundFilePermission,
-  setLocalAutoWrite,
-  syncInventoryToBoundLocalFile,
-  unbindLocalFile,
-} from '../utils/localFileSync';
 import type { DeviceSession, ImportSessionItem, SessionGroup } from '../types';
+
+type EditorFormat = 'csv' | 'json';
+
+const FORMAT_STORAGE_KEY = 'netops.inventoryEditorFormat';
 
 const props = defineProps<{
   groups: SessionGroup[];
@@ -300,14 +340,113 @@ const jsonExampleDisplay = JSON.stringify(
 );
 
 const textareaPlaceholder =
-  '可点击上方「载入当前 CSV」「填入示例」或选择文件，修改名称/分组/备注后直接按 IP 覆盖更新...';
+  '在此直接编辑 CSV 或 JSON 设备清单（也可点击上方「从本地文件导入」或「填入示例」），完成后点击右下角应用同步...';
 
+function loadSavedFormat(): EditorFormat {
+  try {
+    return window.localStorage.getItem(FORMAT_STORAGE_KEY) === 'json' ? 'json' : 'csv';
+  } catch {
+    return 'csv';
+  }
+}
+
+const editorFormat = ref<EditorFormat>(loadSavedFormat());
 const rawText = ref('');
+const lastGeneratedText = ref('');
 const errorMsg = ref('');
 const infoMsg = ref('');
 const importing = ref(false);
 const showFormatGuide = ref(false);
 const upsertByHost = ref(true);
+const pruneMissing = ref(false);
+const confirmingPrune = ref(false);
+const onlyShowDiff = ref(false);
+const pendingAutoReload = ref(false);
+
+const groupPathMap = computed(() => buildGroupPathMap(props.groups));
+
+function buildCurrentSnapshotText(fmt: EditorFormat): string {
+  if (props.sessions.length === 0) return '';
+  if (fmt === 'json') {
+    return exportSessionsToEditableJSON(props.groups, props.sessions);
+  }
+  return exportSessionsToCSV(props.groups, props.sessions, false);
+}
+
+function reloadFromSidebar(showHint = false) {
+  errorMsg.value = '';
+  confirmingPrune.value = false;
+  const text = buildCurrentSnapshotText(editorFormat.value);
+  rawText.value = text;
+  lastGeneratedText.value = text;
+  if (showHint) {
+    infoMsg.value = `已从左侧设备树重新生成 ${props.sessions.length} 台设备（${editorFormat.value.toUpperCase()} 格式）`;
+  }
+}
+
+onMounted(() => {
+  if (props.sessions.length > 0) {
+    reloadFromSidebar(false);
+  }
+});
+
+watch(
+  [() => props.groups, () => props.sessions],
+  () => {
+    if (pendingAutoReload.value) {
+      pendingAutoReload.value = false;
+      reloadFromSidebar(false);
+    }
+  },
+);
+
+watch(upsertByHost, (val) => {
+  if (!val) {
+    pruneMissing.value = false;
+  }
+  confirmingPrune.value = false;
+});
+
+watch([rawText, pruneMissing], () => {
+  confirmingPrune.value = false;
+});
+
+function switchEditorFormat(next: EditorFormat) {
+  if (editorFormat.value === next) return;
+  errorMsg.value = '';
+  try {
+    window.localStorage.setItem(FORMAT_STORAGE_KEY, next);
+  } catch {
+    // ignore storage quota errors
+  }
+
+  const trimmed = rawText.value.trim();
+  if (!trimmed || rawText.value === lastGeneratedText.value) {
+    editorFormat.value = next;
+    reloadFromSidebar(false);
+    return;
+  }
+
+  if (parseFormatError.value) {
+    errorMsg.value = '当前文本存在语法错误，请修正后再切换格式，或点击「重载当前设备」重置';
+    return;
+  }
+
+  const converted =
+    next === 'json'
+      ? exportItemsToEditableJSON(parsedItems.value)
+      : exportItemsToCSV(parsedItems.value);
+  editorFormat.value = next;
+  rawText.value = converted;
+  lastGeneratedText.value = '';
+}
+
+function fillExample() {
+  errorMsg.value = '';
+  infoMsg.value = '';
+  rawText.value = editorFormat.value === 'json' ? jsonExampleDisplay : csvExampleDisplay;
+  lastGeneratedText.value = '';
+}
 
 const parsedResult = computed<{ items: ImportSessionItem[]; error: string }>(() => {
   if (!rawText.value.trim()) return { items: [], error: '' };
@@ -321,63 +460,132 @@ const parsedResult = computed<{ items: ImportSessionItem[]; error: string }>(() 
 const parsedItems = computed(() => parsedResult.value.items);
 const parseFormatError = computed(() => parsedResult.value.error);
 
+function computeChangedFields(item: ImportSessionItem, matched: DeviceSession): string[] {
+  const changes: string[] = [];
+  const origGroupPath = matched.group_id ? groupPathMap.value.get(matched.group_id) || '' : '';
+  const nextGroupPath = item.group_path.trim().replace(/^\/+|\/+$/g, '');
+  if (origGroupPath !== nextGroupPath) changes.push('分组');
+  const nextName = (item.name || item.host).trim();
+  if (matched.name !== nextName) changes.push('名称');
+  if (matched.protocol !== item.protocol) changes.push('协议');
+  if (matched.host.trim().toLowerCase() !== item.host.trim().toLowerCase()) changes.push('IP');
+  if (matched.port !== item.port) changes.push('端口');
+  if (matched.username !== item.username.trim()) changes.push('用户名');
+  if (item.password && item.password.length > 0) changes.push('密码');
+  if (matched.legacy_ssh !== Boolean(item.legacy_ssh)) changes.push('Legacy');
+  if (matched.encoding !== item.encoding) changes.push('编码');
+  if (matched.telnet_auto_login !== Boolean(item.telnet_auto_login)) changes.push('自动登录');
+  if ((matched.notes || '') !== (item.notes || '')) changes.push('备注');
+  return changes;
+}
+
+interface PreviewDisplayRow {
+  key: string;
+  action: 'create' | 'update' | 'unchanged' | 'delete';
+  changedFields: string[];
+  prevName?: string;
+  groupPath: string;
+  name: string;
+  protocol: string;
+  host: string;
+  port: number;
+  username: string;
+  encoding: string;
+  notes: string;
+}
+
 const previewMatchedList = computed(() => {
   const hostCounts = new Map<string, number>();
   for (const item of parsedItems.value) {
     const h = item.host.trim().toLowerCase();
     if (h) hostCounts.set(h, (hostCounts.get(h) || 0) + 1);
   }
-  return parsedItems.value.map((item) => {
+  return parsedItems.value.map((item, idx) => {
     const h = item.host.trim().toLowerCase();
-    return {
-      item,
-      matched: upsertByHost.value
-        ? matchImportUpsertTarget(item, props.sessions, hostCounts.get(h) || 1)
-        : null,
-    };
+    const matched = upsertByHost.value
+      ? matchImportUpsertTarget(item, props.sessions, hostCounts.get(h) || 1)
+      : null;
+    const changedFields = matched ? computeChangedFields(item, matched) : [];
+    return { idx, item, matched, changedFields };
   });
+});
+
+const missingSessions = computed(() => {
+  if (!upsertByHost.value || parsedItems.value.length === 0) return [];
+  const matchedIds = new Set<number>();
+  for (const r of previewMatchedList.value) {
+    if (r.matched) matchedIds.add(r.matched.id);
+  }
+  return props.sessions.filter((s) => !matchedIds.has(s.id));
 });
 
 const previewStats = computed(() => {
   let create = 0;
-  let update = 0;
+  let changed = 0;
+  let unchanged = 0;
   for (const r of previewMatchedList.value) {
-    if (r.matched) update++;
-    else create++;
+    if (!r.matched) {
+      create++;
+    } else if (r.changedFields.length > 0) {
+      changed++;
+    } else {
+      unchanged++;
+    }
   }
-  return { create, update };
+  return { create, changed, unchanged };
 });
 
-const previewRows = computed(() => previewMatchedList.value.slice(0, 8));
+const allPreviewRows = computed<PreviewDisplayRow[]>(() => {
+  const rows: PreviewDisplayRow[] = previewMatchedList.value.map((r) => ({
+    key: `item-${r.idx}`,
+    action: !r.matched ? 'create' : r.changedFields.length > 0 ? 'update' : 'unchanged',
+    changedFields: r.changedFields,
+    prevName: r.matched?.name,
+    groupPath: r.item.group_path,
+    name: r.item.name,
+    protocol: r.item.protocol,
+    host: r.item.host,
+    port: r.item.port,
+    username: r.item.username,
+    encoding: r.item.encoding,
+    notes: r.item.notes,
+  }));
 
-function fillCSVExample() {
-  errorMsg.value = '';
-  rawText.value = csvExampleDisplay;
-}
-
-function fillJSONExample() {
-  errorMsg.value = '';
-  rawText.value = jsonExampleDisplay;
-}
-
-function loadCurrentIntoEditor(format: 'csv' | 'json') {
-  errorMsg.value = '';
-  if (format === 'csv') {
-    rawText.value = exportSessionsToCSV(props.groups, props.sessions).replace(/^\uFEFF/, '');
-    infoMsg.value = `已将当前 ${props.sessions.length} 台设备载入编辑器（CSV 格式），直接修改后点击导入即可按 IP 原地更新`;
-  } else {
-    rawText.value = JSON.stringify(
-      {
-        version: 1,
-        groups: props.groups,
-        sessions: props.sessions,
-      },
-      null,
-      2,
-    );
-    infoMsg.value = `已将当前 ${props.sessions.length} 台设备载入编辑器（JSON 格式），直接修改后点击导入即可按 IP 原地更新`;
+  if (upsertByHost.value && pruneMissing.value && missingSessions.value.length > 0) {
+    for (const s of missingSessions.value) {
+      rows.unshift({
+        key: `del-${s.id}`,
+        action: 'delete',
+        changedFields: [],
+        groupPath: s.group_id ? groupPathMap.value.get(s.group_id) || '' : '',
+        name: s.name,
+        protocol: s.protocol,
+        host: s.host,
+        port: s.port,
+        username: s.username,
+        encoding: s.encoding,
+        notes: s.notes,
+      });
+    }
   }
-}
+  return rows;
+});
+
+const diffPreviewCount = computed(() => allPreviewRows.value.filter((r) => r.action !== 'unchanged').length);
+
+const displayedPreviewRows = computed(() => {
+  if (!onlyShowDiff.value) return allPreviewRows.value;
+  return allPreviewRows.value.filter((r) => r.action !== 'unchanged');
+});
+
+const applyButtonText = computed(() => {
+  if (importing.value) return '同步中...';
+  if (!upsertByHost.value) return '开始纯新增导入';
+  if (pruneMissing.value && missingSessions.value.length > 0) {
+    return `完全同步（含删除 ${missingSessions.value.length} 台）`;
+  }
+  return '应用修改 / 智能更新';
+});
 
 function triggerDownload(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -408,7 +616,7 @@ async function exportCSV() {
   errorMsg.value = '';
   try {
     const data = await api.exportSessions();
-    const csv = exportSessionsToCSV(data.groups, data.sessions);
+    const csv = exportSessionsToCSV(data.groups, data.sessions, true);
     triggerDownload(`netops-sessions-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
     infoMsg.value = `已导出 ${data.sessions.length} 台设备（CSV 格式）`;
   } catch (err) {
@@ -426,76 +634,22 @@ function onFilePicked(e: Event) {
   if (!file) return;
   const reader = new FileReader();
   reader.onload = () => {
-    rawText.value = String(reader.result || '');
+    const text = String(reader.result || '');
+    const trimmed = text.replace(/^\uFEFF/, '').trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      editorFormat.value = 'json';
+    } else {
+      editorFormat.value = 'csv';
+    }
+    rawText.value = text.replace(/^\uFEFF/, '');
+    lastGeneratedText.value = '';
+    infoMsg.value = `已载入文件 ${file.name}，核对下方预览后点击应用即可同步`;
   };
   reader.readAsText(file);
   input.value = '';
 }
 
-async function onBindExistingLocal() {
-  errorMsg.value = '';
-  infoMsg.value = '';
-  const res = await bindExistingLocalFile();
-  if (!res.ok) {
-    if (res.error) errorMsg.value = res.error;
-    return;
-  }
-  if (res.text && res.text.trim()) {
-    rawText.value = res.text;
-    infoMsg.value = `已绑定本地文件 ${localSyncState.boundFileName} 并载入内容；可直接点击导入同步，后续左侧所有修改也将自动回写此文件`;
-  } else {
-    infoMsg.value = `已绑定本地文件 ${localSyncState.boundFileName}，左侧任何设备修改都将自动回写`;
-  }
-}
-
-async function onBindNewLocal(format: 'csv' | 'json') {
-  errorMsg.value = '';
-  infoMsg.value = '';
-  const res = await bindNewLocalFile(format, props.groups, props.sessions);
-  if (!res.ok) {
-    if (res.error) errorMsg.value = res.error;
-    return;
-  }
-  infoMsg.value = `已创建并绑定 ${localSyncState.boundFileName}，并已写入当前全部 ${props.sessions.length} 台设备`;
-}
-
-async function onRestorePermission() {
-  errorMsg.value = '';
-  const ok = await restoreBoundFilePermission();
-  if (ok) {
-    infoMsg.value = `已恢复 ${localSyncState.boundFileName} 的本地读写权限`;
-  } else {
-    errorMsg.value = '未能恢复本地文件读写权限';
-  }
-}
-
-async function onLoadFromBoundFile() {
-  errorMsg.value = '';
-  const res = await readBoundLocalFileText();
-  if (!res.ok) {
-    errorMsg.value = res.error || '读取绑定文件失败';
-    return;
-  }
-  rawText.value = res.text || '';
-  infoMsg.value = `已从 ${localSyncState.boundFileName} 读取最新内容，确认预览无误后点击导入更新`;
-}
-
-async function onSyncNowToBoundFile() {
-  errorMsg.value = '';
-  const ok = await syncInventoryToBoundLocalFile(props.groups, props.sessions, true);
-  if (ok) {
-    infoMsg.value = `已将当前 ${props.sessions.length} 台设备写入 ${localSyncState.boundFileName}`;
-  } else {
-    errorMsg.value = localSyncState.lastError || '写入本地文件失败';
-  }
-}
-
-async function onUnbindLocal() {
-  await unbindLocalFile();
-  infoMsg.value = '已解除本地文件绑定';
-}
-
-async function runImport() {
+function onClickApply() {
   errorMsg.value = '';
   infoMsg.value = '';
   if (parseFormatError.value) {
@@ -506,19 +660,35 @@ async function runImport() {
     errorMsg.value = '未解析到有效的设备记录';
     return;
   }
+  if (upsertByHost.value && pruneMissing.value && missingSessions.value.length > 0 && !confirmingPrune.value) {
+    confirmingPrune.value = true;
+    return;
+  }
+  void executeImport();
+}
+
+async function executeImport() {
+  errorMsg.value = '';
+  infoMsg.value = '';
+  confirmingPrune.value = false;
   importing.value = true;
   try {
     const mode = upsertByHost.value ? 'upsert' : 'append';
-    const res = await api.importSessions(parsedItems.value, mode);
+    const shouldPrune = upsertByHost.value && pruneMissing.value;
+    const res = await api.importSessions(parsedItems.value, mode, shouldPrune);
     const parts = [`新增 ${res.created} 台`];
     if (res.updated > 0) parts.push(`更新 ${res.updated} 台`);
+    if (res.deleted > 0) parts.push(`删除 ${res.deleted} 台`);
     if (res.groups_created > 0) parts.push(`新建 ${res.groups_created} 个分组`);
     infoMsg.value =
-      `导入完成：${parts.join('，')}` +
+      `同步完成：${parts.join('，')}` +
       (res.errors.length > 0 ? `；另有 ${res.errors.length} 条失败：${res.errors.slice(0, 3).join(' | ')}` : '');
+    if (res.errors.length === 0) {
+      pendingAutoReload.value = true;
+    }
     emit('imported');
   } catch (err) {
-    errorMsg.value = err instanceof ApiError ? err.message : '导入失败';
+    errorMsg.value = err instanceof ApiError ? err.message : '导入同步失败';
   } finally {
     importing.value = false;
   }

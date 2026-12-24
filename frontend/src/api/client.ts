@@ -210,15 +210,17 @@ export const api = {
   importSessions(
     items: ImportSessionItem[],
     mode: ImportMode = 'upsert',
+    pruneMissing = false,
   ): Promise<{
     created: number;
     updated: number;
+    deleted: number;
     groups_created: number;
     errors: string[];
   }> {
     return request('/api/v1/sessions/import', {
       method: 'POST',
-      body: JSON.stringify({ mode, items }),
+      body: JSON.stringify({ mode, prune_missing: pruneMissing, items }),
     });
   },
   batchDeleteSessions(ids: number[]): Promise<{ deleted: number }> {
