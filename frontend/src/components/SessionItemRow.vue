@@ -1,14 +1,23 @@
 <template>
   <div
     class="tree-item"
-    :class="{ 'dragging-item': dragging }"
-    draggable="true"
+    :class="{ 'dragging-item': dragging, 'batch-selected': batchMode && selected }"
+    :draggable="!batchMode"
     :title="tooltip"
-    @dblclick="$emit('connect', session)"
+    @click="onRowClick"
+    @dblclick="!batchMode && $emit('connect', session)"
     @dragstart.stop="onDragStart"
     @dragend="$emit('drag-end')"
   >
     <div class="tree-item-main">
+      <input
+        v-if="batchMode"
+        type="checkbox"
+        class="batch-checkbox"
+        :checked="selected"
+        @click.stop
+        @change="$emit('toggle-select', session.id)"
+      />
       <span class="proto-pill" :class="session.protocol" style="margin-top: 2px">{{ session.protocol }}</span>
       <div class="tree-item-text">
         <div class="tree-item-name">
@@ -20,7 +29,7 @@
         <div v-if="session.notes" class="tree-item-notes">📝 {{ session.notes }}</div>
       </div>
     </div>
-    <div class="tree-item-actions" @click.stop>
+    <div v-if="!batchMode" class="tree-item-actions" @click.stop>
       <button class="icon-btn" title="连接" @click="$emit('connect', session)">▶</button>
       <button class="icon-btn" title="克隆此设备" @click="$emit('clone', session)">❐</button>
       <button class="icon-btn" title="编辑" @click="$emit('edit', session)">✎</button>
@@ -36,6 +45,8 @@ const props = defineProps<{
   session: DeviceSession;
   tooltip: string;
   dragging: boolean;
+  batchMode?: boolean;
+  selected?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -43,11 +54,22 @@ const emit = defineEmits<{
   (e: 'clone', session: DeviceSession): void;
   (e: 'edit', session: DeviceSession): void;
   (e: 'delete', session: DeviceSession): void;
+  (e: 'toggle-select', sessionId: number): void;
   (e: 'drag-start', sessionId: number): void;
   (e: 'drag-end'): void;
 }>();
 
+function onRowClick() {
+  if (props.batchMode) {
+    emit('toggle-select', props.session.id);
+  }
+}
+
 function onDragStart(e: DragEvent) {
+  if (props.batchMode) {
+    e.preventDefault();
+    return;
+  }
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', `session:${props.session.id}`);
@@ -55,4 +77,3 @@ function onDragStart(e: DragEvent) {
   emit('drag-start', props.session.id);
 }
 </script>
-

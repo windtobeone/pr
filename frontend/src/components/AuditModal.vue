@@ -18,6 +18,8 @@
               <option value="session_create">新建会话</option>
               <option value="session_update">修改会话</option>
               <option value="session_delete">删除会话</option>
+              <option value="session_batch_delete">批量删除会话</option>
+              <option value="session_batch_move">批量移动会话</option>
               <option value="session_import">批量导入</option>
               <option value="ssh_host_key_reset">重置 SSH 指纹</option>
             </select>

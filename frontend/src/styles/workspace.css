@@ -230,9 +230,37 @@
   border-color: var(--danger-border);
 }
 
+.icon-btn.active-toggle {
+  background: var(--accent-soft-bg);
+  color: var(--accent-soft-text);
+  border-color: var(--accent-soft-border);
+}
+
 .sidebar-search {
   padding: 8px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.sidebar-batch-bar {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 2px 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tree-item.batch-selected {
+  background: var(--accent-soft-bg);
 }
 
 .input-field {

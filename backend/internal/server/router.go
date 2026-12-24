@@ -33,11 +33,12 @@ type authUser struct {
 
 // Server ties HTTP/WebSocket handlers to configuration, DB, and terminal ticket store.
 type Server struct {
-	cfg     *config.Config
-	store   *db.Store
-	tickets *terminal.TicketStore
-	limiter *loginRateLimiter
-	handler http.Handler
+	cfg        *config.Config
+	store      *db.Store
+	tickets    *terminal.TicketStore
+	limiter    *loginRateLimiter
+	snapshotMu sync.Mutex
+	handler    http.Handler
 }
 
 // New constructs and configures the HTTP/WebSocket router.
@@ -79,6 +80,8 @@ func New(cfg *config.Config, store *db.Store) (*Server, error) {
 	mux.Handle("POST /api/v1/sessions", s.requireVerifiedApp(http.HandlerFunc(s.handleCreateSession)))
 	mux.Handle("GET /api/v1/sessions/export", s.requireVerifiedApp(http.HandlerFunc(s.handleExportSessions)))
 	mux.Handle("POST /api/v1/sessions/import", s.requireVerifiedApp(http.HandlerFunc(s.handleImportSessions)))
+	mux.Handle("POST /api/v1/sessions/batch-delete", s.requireVerifiedApp(http.HandlerFunc(s.handleBatchDeleteSessions)))
+	mux.Handle("POST /api/v1/sessions/batch-move", s.requireVerifiedApp(http.HandlerFunc(s.handleBatchMoveSessions)))
 	mux.Handle("PUT /api/v1/sessions/{id}", s.requireVerifiedApp(http.HandlerFunc(s.handleUpdateSession)))
 	mux.Handle("PATCH /api/v1/sessions/{id}/move", s.requireVerifiedApp(http.HandlerFunc(s.handleMoveSession)))
 	mux.Handle("DELETE /api/v1/sessions/{id}", s.requireVerifiedApp(http.HandlerFunc(s.handleDeleteSession)))
@@ -104,6 +107,7 @@ func New(cfg *config.Config, store *db.Store) (*Server, error) {
 	mux.Handle("/", spaHandler(staticFS))
 
 	s.handler = securityHeadersMiddleware(mux)
+	s.syncInventorySnapshots()
 	return s, nil
 }
 

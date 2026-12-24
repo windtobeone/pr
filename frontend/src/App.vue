@@ -50,6 +50,8 @@
         @edit-session="openEditSessionModal"
         @delete-session="handleDeleteSession"
         @move-session="handleMoveSession"
+        @batch-delete-sessions="handleBatchDeleteSessions"
+        @batch-move-sessions="handleBatchMoveSessions"
         @connect-session="connectSavedSession"
         @open-import-export="showImportExport = true"
       />
@@ -74,7 +76,7 @@
         @toggle-tab-multiexec="toggleTabMultiExec"
         @select-all-multiexec="selectAllMultiExec"
         @refresh-commands="loadQuickCommands"
-        @session-updated="loadInventory"
+        @session-updated="loadInventory(true)"
       />
     </main>
 
@@ -96,8 +98,10 @@
 
     <ImportExportModal
       v-if="showImportExport"
+      :groups="groups"
+      :sessions="sessions"
       @close="showImportExport = false"
-      @imported="loadInventory"
+      @imported="loadInventory(true)"
     />
 
     <AuditModal v-if="showAudit" @close="showAudit = false" />
@@ -149,6 +153,7 @@ import SettingsModal from './components/SettingsModal.vue';
 import TerminalStage from './components/TerminalStage.vue';
 import TopToolbar from './components/TopToolbar.vue';
 import { adjustFontSize, resetFontSize } from './utils/terminalPrefs';
+import { initLocalFileSync, syncInventoryToBoundLocalFile } from './utils/localFileSync';
 import type {
   AuthUser,
   DeviceSession,
@@ -221,12 +226,15 @@ async function bootstrap() {
   }
 }
 
-async function loadInventory() {
+async function loadInventory(syncLocal = false) {
   try {
     const [gRes, sRes, cRes] = await Promise.all([api.listGroups(), api.listSessions(), api.listCommands()]);
     groups.value = gRes.groups;
     sessions.value = sRes.sessions;
     quickCommands.value = cRes.commands;
+    if (syncLocal) {
+      void syncInventoryToBoundLocalFile(groups.value, sessions.value);
+    }
   } catch (err) {
     bannerError.value = err instanceof ApiError ? err.message : '加载设备列表失败';
   }
@@ -316,7 +324,7 @@ function openEditSessionModal(sess: DeviceSession) {
 
 async function onSessionSaved() {
   showSessionModal.value = false;
-  await loadInventory();
+  await loadInventory(true);
 }
 
 function handleNewGroup(parentId: number | null = null) {
@@ -330,7 +338,7 @@ function handleNewGroup(parentId: number | null = null) {
     onConfirm: async (name: string) => {
       try {
         await api.createGroup({ name, parent_id: parentId });
-        await loadInventory();
+        await loadInventory(true);
       } catch (err) {
         bannerError.value = err instanceof ApiError ? err.message : '创建分组失败';
       }
@@ -353,7 +361,7 @@ function handleEditGroup(group: SessionGroup) {
           parent_id: group.parent_id,
           sort_order: group.sort_order,
         });
-        await loadInventory();
+        await loadInventory(true);
       } catch (err) {
         bannerError.value = err instanceof ApiError ? err.message : '修改分组失败';
       }
@@ -371,7 +379,7 @@ function handleDeleteGroup(group: SessionGroup) {
     onConfirm: async () => {
       try {
         await api.deleteGroup(group.id);
-        await loadInventory();
+        await loadInventory(true);
       } catch (err) {
         bannerError.value = err instanceof ApiError ? err.message : '删除分组失败';
       }
@@ -389,7 +397,7 @@ function handleDeleteSession(sess: DeviceSession) {
     onConfirm: async () => {
       try {
         await api.deleteSession(sess.id);
-        await loadInventory();
+        await loadInventory(true);
       } catch (err) {
         bannerError.value = err instanceof ApiError ? err.message : '删除设备失败';
       }
@@ -397,11 +405,42 @@ function handleDeleteSession(sess: DeviceSession) {
   };
 }
 
+function handleBatchDeleteSessions(sessionIds: number[]) {
+  if (sessionIds.length === 0) return;
+  dialogState.value = {
+    mode: 'confirm',
+    title: '确认批量删除设备会话',
+    message: `确定永久删除已选中的 ${sessionIds.length} 台设备会话？此操作不可恢复。`,
+    confirmText: `确认删除 (${sessionIds.length})`,
+    danger: true,
+    onConfirm: async () => {
+      bannerError.value = '';
+      try {
+        await api.batchDeleteSessions(sessionIds);
+        await loadInventory(true);
+      } catch (err) {
+        bannerError.value = err instanceof ApiError ? err.message : '批量删除设备失败';
+      }
+    },
+  };
+}
+
+async function handleBatchMoveSessions(sessionIds: number[], groupId: number | null) {
+  if (sessionIds.length === 0) return;
+  bannerError.value = '';
+  try {
+    await api.batchMoveSessions(sessionIds, groupId);
+    await loadInventory(true);
+  } catch (err) {
+    bannerError.value = err instanceof ApiError ? err.message : '批量移动设备分组失败';
+  }
+}
+
 async function handleMoveGroup(groupId: number, parentId: number | null) {
   bannerError.value = '';
   try {
     await api.moveGroup(groupId, parentId);
-    await loadInventory();
+    await loadInventory(true);
   } catch (err) {
     bannerError.value = err instanceof ApiError ? err.message : '移动分组层级失败';
   }
@@ -411,7 +450,7 @@ async function handleMoveSession(sessionId: number, groupId: number | null) {
   bannerError.value = '';
   try {
     await api.moveSession(sessionId, groupId);
-    await loadInventory();
+    await loadInventory(true);
   } catch (err) {
     bannerError.value = err instanceof ApiError ? err.message : '移动设备分组失败';
   }
@@ -736,6 +775,7 @@ onMounted(() => {
       bootstrapError.value = '登录状态已过期，请重新登录';
     }
   });
+  void initLocalFileSync();
   void bootstrap();
   window.addEventListener('keydown', handleGlobalKeydown, { capture: true });
 });

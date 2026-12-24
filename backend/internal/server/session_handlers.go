@@ -42,6 +42,7 @@ func (s *Server) handleMoveSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to move session")
 		return
 	}
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusOK, sess)
 }
 
@@ -170,6 +171,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		ClientIP: s.clientIP(r),
 	})
 
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -270,6 +272,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		ClientIP: s.clientIP(r),
 	})
 
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -302,7 +305,86 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		ClientIP: s.clientIP(r),
 	})
 
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleBatchDeleteSessions(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Select at least one session to delete")
+		return
+	}
+	if len(req.IDs) > 500 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Maximum 500 sessions per batch delete")
+		return
+	}
+
+	deleted, err := s.store.DeleteSessionsByIDs(req.IDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to batch delete sessions")
+		return
+	}
+	_, _ = s.store.CreateAuditLog(&db.AuditLog{
+		UserID:   &u.ID,
+		Username: u.Username,
+		Action:   "session_batch_delete",
+		ClientIP: s.clientIP(r),
+		Detail:   fmt.Sprintf("Batch deleted %d sessions (requested %d IDs)", deleted, len(req.IDs)),
+	})
+	s.syncInventorySnapshots()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
+func (s *Server) handleBatchMoveSessions(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var req struct {
+		IDs     []int64 `json:"ids"`
+		GroupID *int64  `json:"group_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Select at least one session to move")
+		return
+	}
+	if len(req.IDs) > 500 {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Maximum 500 sessions per batch move")
+		return
+	}
+
+	updated, err := s.store.MoveSessionsByIDs(req.IDs, req.GroupID)
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusBadRequest, "INVALID_GROUP", "Target group does not exist")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to batch move sessions")
+		return
+	}
+	targetDesc := "ungrouped"
+	if req.GroupID != nil {
+		targetDesc = fmt.Sprintf("group #%d", *req.GroupID)
+	}
+	_, _ = s.store.CreateAuditLog(&db.AuditLog{
+		UserID:   &u.ID,
+		Username: u.Username,
+		Action:   "session_batch_move",
+		Target:   targetDesc,
+		ClientIP: s.clientIP(r),
+		Detail:   fmt.Sprintf("Batch moved %d sessions to %s", updated, targetDesc),
+	})
+	s.syncInventorySnapshots()
+	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
 }
 
 func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {

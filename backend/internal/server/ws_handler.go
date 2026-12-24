@@ -397,6 +397,7 @@ func (s *Server) dialSSHInteractive(
 		if encErr == nil {
 			if _, dbErr := s.store.UpdateSessionAuthCredentials(*spec.SessionID, spec.Username, updatePW, pwEnc, updatePP, ppEnc); dbErr == nil {
 				autoSaved = true
+				s.syncInventorySnapshots()
 				_ = sendBinary([]byte("\r\n\x1b[32m[NetOps] 登录成功，已自动将新凭据加密更新至该设备会话。\x1b[0m\r\n"))
 				_, _ = s.store.CreateAuditLog(&db.AuditLog{
 					UserID:   &u.ID,

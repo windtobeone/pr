@@ -284,6 +284,77 @@ func (s *Store) DeleteSession(id int64) error {
 	return nil
 }
 
+// DeleteSessionsByIDs deletes multiple device sessions in a single transaction and returns deleted count.
+func (s *Store) DeleteSessionsByIDs(ids []int64) (int64, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seen := make(map[int64]struct{}, len(ids))
+	var deleted int64
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		res, err := tx.Exec(`DELETE FROM device_sessions WHERE id = ?`, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+// MoveSessionsByIDs moves multiple device sessions to target groupID (or ungrouped if nil) in a transaction.
+func (s *Store) MoveSessionsByIDs(ids []int64, groupID *int64) (int64, error) {
+	if groupID != nil {
+		if _, err := s.GetGroup(*groupID); err != nil {
+			return 0, err
+		}
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	seen := make(map[int64]struct{}, len(ids))
+	var updated int64
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		res, err := tx.Exec(
+			`UPDATE device_sessions SET group_id = ?, updated_at = ? WHERE id = ?`,
+			nullableInt64(groupID), now, id,
+		)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
 // CreateAuditLog inserts an audit log row and returns its ID.
 func scanDeviceSession(row rowScanner) (*DeviceSession, error) {
 	var d DeviceSession

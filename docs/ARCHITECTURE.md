@@ -289,7 +289,9 @@
 | `PATCH` | `/api/v1/sessions/{id}/move` | 移动设备所属分组 `{ "group_id": number \| null }`（不改动设备凭证与连接参数） |
 | `DELETE` | `/api/v1/sessions/{id}` | 删除设备会话 |
 | `GET` | `/api/v1/sessions/export` | 导出全部分组与设备清单（严格脱敏，不包含任何密码或私钥；CSV 导出自动中和公式前缀） |
-| `POST` | `/api/v1/sessions/import` | 批量导入设备会话 `{ "items": ImportSessionItem[] }`；按 `group_path`（`/` 分隔）自动创建多级分组，加密存储附带密码并记录一条 `session_import` 审计 |
+| `POST` | `/api/v1/sessions/import` | 批量导入设备会话 `{ "mode"?: "upsert" \| "append", "items": ImportSessionItem[] }`；默认 `upsert` 按 IP 智能更新（先精确匹配 `IP + 协议 + 端口`，未命中且该 IP 唯一时按 `IP` 匹配更新全部信息，导入密码留空则保留原密文）；按 `group_path`（`/` 分隔）自动创建多级分组并返回 `created`/`updated`/`groups_created`/`errors` |
+| `POST` | `/api/v1/sessions/batch-delete` | 批量删除设备会话 `{ "ids": number[] }`（单次最多 500 台），记录 `session_batch_delete` 审计并刷新服务端镜像快照 |
+| `POST` | `/api/v1/sessions/batch-move` | 批量移动设备所属分组 `{ "ids": number[], "group_id": number \| null }`（单次最多 500 台），记录 `session_batch_move` 审计并刷新服务端镜像快照 |
 | `GET` | `/api/v1/ssh/known-hosts` | 查询已钉扎的 SSH TOFU 主机指纹列表 `{ "known_hosts": SSHKnownHost[] }` |
 | `DELETE` | `/api/v1/ssh/known-hosts?host_port=` | 清除指定主机的 SSH 历史指纹（设备重装/更换硬件后重连用），并记录 `ssh_host_key_reset` 审计 |
 | `GET` | `/api/v1/commands` | 获取常用快捷命令列表 `{ "commands": QuickCommand[] }` |
@@ -390,7 +392,7 @@
    - **UI 交互约束**: 全前端严禁调用浏览器原生 `window.alert`、`window.confirm`、`window.prompt`，且所有 `<form>` 统一使用 `novalidate` 配合应用内 `.alert-error` 提示框，所有确认与输入交互均通过应用内深色模态框组件（`DialogModal.vue`）完成。
 2. **SessionSidebar（左侧可折叠且可拖拽调宽会话树）**:
    - 支持右侧边缘拖拽调宽（`200px ~ 520px`，持久化至 `localStorage`）；
-   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ 新建分组、新建会话与批量导入/导出按钮（`ImportExportModal` 内置 CSV/JSON 格式示例、一键填入示例与解析结果预览表）；
+   - 顶部实时过滤输入框（同时匹配名称、IP/Host、协议、用户名与备注 `notes`）+ **批量多选管理（`☑`：支持单选、分组联动全选/半选、筛选结果全选、批量移动分组与批量删除）** + 新建分组、新建会话与批量导入/导出按钮（`ImportExportModal` 支持按 IP 智能识别更新预览、载入当前清单在线编辑，以及**双模式反向联动**：后端实时自动镜像 `DATA_DIR/inventory.{json,csv}`，前端在 Chrome/Edge HTTPS 下支持绑定用户本地 CSV/JSON 文件在左侧修改后自动回写并保留原本地文件密码列）；
    - 基于 `parent_id` 递归渲染**多级嵌套分组折叠树**，支持在任意分组下新建子分组或直接在该分组下新建设备；配左侧垂直层级引导线、节点横连线与展开/折叠/空分组区分图标（空分组不展示误导性展开箭头），清晰呈现父子与平级关系；
    - **拖拽调整层级**: 支持原生 HTML5 拖拽设备至任意分组/未分组区，以及拖拽分组至其他非子孙分组或顶级放置区修改归属层级（自动防环路校验与目标高亮）；
    - 设备节点支持双击连接、编辑、**一键克隆/复制设备**与删除；悬停操作按钮浮动覆盖以免挤压 IP/端口宽度；若存在 `notes` 备注则在第三行展示摘要并提供完整 Tooltip。

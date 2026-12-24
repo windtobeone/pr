@@ -1,4 +1,4 @@
-import type { DeviceSession, ImportSessionItem, SessionGroup } from '../types';
+import type { AuthType, DeviceSession, ImportSessionItem, SessionGroup } from '../types';
 
 const CSV_HEADERS = [
   'group_path',
@@ -7,6 +7,20 @@ const CSV_HEADERS = [
   'host',
   'port',
   'username',
+  'legacy_ssh',
+  'encoding',
+  'telnet_auto_login',
+  'notes',
+];
+
+const CSV_HEADERS_WITH_PASSWORD = [
+  'group_path',
+  'name',
+  'protocol',
+  'host',
+  'port',
+  'username',
+  'password',
   'legacy_ssh',
   'encoding',
   'telnet_auto_login',
@@ -123,6 +137,14 @@ function toBool(v: string): boolean {
   return norm === '1' || norm === 'true' || norm === 'yes';
 }
 
+function parseOptionalAuthType(raw: unknown): AuthType | undefined {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'password' || s === 'private_key' || s === 'interactive') {
+    return s;
+  }
+  return undefined;
+}
+
 export function parseImportContent(rawText: string): ImportSessionItem[] {
   const trimmed = rawText.replace(/^\uFEFF/, '').trim();
   if (!trimmed) return [];
@@ -140,7 +162,7 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
         host: String(item.host || ''),
         port: Number(item.port) || (item.protocol === 'telnet' ? 23 : 22),
         username: String(item.username || ''),
-        auth_type: item.auth_type || 'password',
+        auth_type: parseOptionalAuthType(item.auth_type),
         password: item.password ? String(item.password) : '',
         legacy_ssh: Boolean(item.legacy_ssh),
         encoding: item.encoding === 'gbk' ? 'gbk' : 'utf-8',
@@ -157,7 +179,7 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
       host: String(s.host || ''),
       port: Number(s.port) || (s.protocol === 'telnet' ? 23 : 22),
       username: String(s.username || ''),
-      auth_type: s.auth_type || 'password',
+      auth_type: parseOptionalAuthType(s.auth_type),
       password: s.password ? String(s.password) : '',
       legacy_ssh: Boolean(s.legacy_ssh),
       encoding: s.encoding === 'gbk' ? 'gbk' : 'utf-8',
@@ -185,7 +207,7 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
       host: get('host'),
       port: portNum,
       username: get('username'),
-      auth_type: 'password',
+      auth_type: parseOptionalAuthType(get('auth_type')),
       password: get('password'),
       legacy_ssh: toBool(get('legacy_ssh')),
       encoding: get('encoding').toLowerCase() === 'gbk' ? 'gbk' : 'utf-8',
@@ -193,6 +215,205 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
       notes: get('notes'),
     };
   });
+}
+
+function exactKey(host: string, protocol: string, port: number): string {
+  return `${host.trim().toLowerCase()}|${protocol.trim().toLowerCase()}|${port}`;
+}
+
+/**
+ * Mirrors backend upsert matching: exact (host, protocol, port) first, then unique host match
+ * (unless the current import batch itself contains multiple entries for the same host).
+ */
+export function matchImportUpsertTarget(
+  item: Pick<ImportSessionItem, 'host' | 'protocol' | 'port'>,
+  sessions: DeviceSession[],
+  batchHostCount = 1,
+): DeviceSession | null {
+  const hostLower = item.host.trim().toLowerCase();
+  if (!hostLower) return null;
+  const targetExact = exactKey(item.host, item.protocol, item.port);
+  const exact = sessions.find((s) => exactKey(s.host, s.protocol, s.port) === targetExact);
+  if (exact) return exact;
+  if (batchHostCount > 1) return null;
+  const sameHost = sessions.filter((s) => s.host.trim().toLowerCase() === hostLower);
+  if (sameHost.length === 1) return sameHost[0];
+  return null;
+}
+
+function extractLocalPasswordMaps(existingText: string): {
+  hasPasswordField: boolean;
+  wasJsonArray: boolean;
+  byExact: Map<string, string>;
+  byHost: Map<string, string[]>;
+} {
+  const byExact = new Map<string, string>();
+  const byHost = new Map<string, string[]>();
+  const trimmed = existingText.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) {
+    return { hasPasswordField: false, wasJsonArray: false, byExact, byHost };
+  }
+
+  let hasPasswordField = false;
+  let wasJsonArray = false;
+
+  try {
+    if (trimmed.startsWith('[')) {
+      wasJsonArray = true;
+      const arr = JSON.parse(trimmed) as Array<Record<string, unknown>>;
+      for (const item of arr) {
+        if ('password' in item) hasPasswordField = true;
+        const pw = typeof item.password === 'string' ? item.password : '';
+        const host = String(item.host || '').trim().toLowerCase();
+        if (!host || !pw) continue;
+        const proto = String(item.protocol || 'ssh').toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
+        const port = Number(item.port) || (proto === 'telnet' ? 23 : 22);
+        byExact.set(exactKey(host, proto, port), pw);
+        const list = byHost.get(host) || [];
+        list.push(pw);
+        byHost.set(host, list);
+      }
+      return { hasPasswordField, wasJsonArray, byExact, byHost };
+    }
+    if (trimmed.startsWith('{')) {
+      const obj = JSON.parse(trimmed) as { sessions?: Array<Record<string, unknown>> };
+      for (const item of obj.sessions || []) {
+        if ('password' in item) hasPasswordField = true;
+        const pw = typeof item.password === 'string' ? item.password : '';
+        const host = String(item.host || '').trim().toLowerCase();
+        if (!host || !pw) continue;
+        const proto = String(item.protocol || 'ssh').toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
+        const port = Number(item.port) || (proto === 'telnet' ? 23 : 22);
+        byExact.set(exactKey(host, proto, port), pw);
+        const list = byHost.get(host) || [];
+        list.push(pw);
+        byHost.set(host, list);
+      }
+      return { hasPasswordField, wasJsonArray, byExact, byHost };
+    }
+  } catch {
+    // Fall through to CSV parser
+  }
+
+  const rows = parseCSVRows(trimmed);
+  if (rows.length >= 1) {
+    const header = rows[0].map((h) => h.trim().toLowerCase());
+    const pwIdx = header.indexOf('password');
+    if (pwIdx >= 0) {
+      hasPasswordField = true;
+      const hostIdx = header.indexOf('host');
+      const protoIdx = header.indexOf('protocol');
+      const portIdx = header.indexOf('port');
+      for (const cols of rows.slice(1)) {
+        const pw = pwIdx < cols.length ? cols[pwIdx] : '';
+        const host = hostIdx >= 0 && hostIdx < cols.length ? cols[hostIdx].trim().toLowerCase() : '';
+        if (!host || !pw) continue;
+        const proto =
+          protoIdx >= 0 && protoIdx < cols.length && cols[protoIdx].trim().toLowerCase() === 'telnet'
+            ? 'telnet'
+            : 'ssh';
+        const port = (portIdx >= 0 && portIdx < cols.length ? Number(cols[portIdx]) : 0) || (proto === 'telnet' ? 23 : 22);
+        byExact.set(exactKey(host, proto, port), pw);
+        const list = byHost.get(host) || [];
+        list.push(pw);
+        byHost.set(host, list);
+      }
+    }
+  }
+
+  return { hasPasswordField, wasJsonArray, byExact, byHost };
+}
+
+function lookupLocalPassword(
+  s: DeviceSession,
+  maps: { byExact: Map<string, string>; byHost: Map<string, string[]> },
+): string {
+  const exact = maps.byExact.get(exactKey(s.host, s.protocol, s.port));
+  if (exact !== undefined) return exact;
+  const hostPws = maps.byHost.get(s.host.trim().toLowerCase());
+  if (hostPws && hostPws.length === 1) return hostPws[0];
+  return '';
+}
+
+/**
+ * Generates updated CSV or JSON content for reverse-syncing UI changes back to a bound local file.
+ * Preserves any plaintext `password` cells that already existed in the user's local file by IP match,
+ * while never exporting decrypted server credentials.
+ */
+export function buildSyncedLocalFileContent(
+  groups: SessionGroup[],
+  sessions: DeviceSession[],
+  existingText: string,
+  format: 'csv' | 'json',
+): string {
+  const pwMaps = extractLocalPasswordMaps(existingText);
+  const pathMap = buildGroupPathMap(groups);
+
+  if (format === 'json') {
+    if (pwMaps.wasJsonArray) {
+      const arr = sessions.map((s) => {
+        const item: Record<string, unknown> = {
+          group_path: s.group_id ? pathMap.get(s.group_id) || '' : '',
+          name: s.name,
+          protocol: s.protocol,
+          host: s.host,
+          port: s.port,
+          username: s.username,
+          auth_type: s.auth_type,
+          legacy_ssh: s.legacy_ssh,
+          encoding: s.encoding,
+          telnet_auto_login: s.telnet_auto_login,
+          notes: s.notes || '',
+        };
+        if (pwMaps.hasPasswordField) {
+          item.password = lookupLocalPassword(s, pwMaps);
+        }
+        return item;
+      });
+      return JSON.stringify(arr, null, 2) + '\n';
+    }
+
+    const mappedSessions = sessions.map((s) => {
+      if (!pwMaps.hasPasswordField) return s;
+      const localPw = lookupLocalPassword(s, pwMaps);
+      return localPw ? { ...s, password: localPw } : s;
+    });
+    return (
+      JSON.stringify(
+        {
+          version: 1,
+          exported_at: new Date().toISOString(),
+          groups,
+          sessions: mappedSessions,
+        },
+        null,
+        2,
+      ) + '\n'
+    );
+  }
+
+  if (!pwMaps.hasPasswordField) {
+    return exportSessionsToCSV(groups, sessions);
+  }
+
+  const lines = [CSV_HEADERS_WITH_PASSWORD.join(',')];
+  for (const s of sessions) {
+    const row = [
+      s.group_id ? pathMap.get(s.group_id) || '' : '',
+      s.name,
+      s.protocol,
+      s.host,
+      String(s.port),
+      s.username,
+      lookupLocalPassword(s, pwMaps),
+      s.legacy_ssh ? '1' : '0',
+      s.encoding,
+      s.telnet_auto_login ? '1' : '0',
+      s.notes || '',
+    ].map(escapeCSVCell);
+    lines.push(row.join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
 }
 
 export const CSV_TEMPLATE_SAMPLE =

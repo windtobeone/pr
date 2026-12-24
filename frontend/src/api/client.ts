@@ -3,6 +3,7 @@ import type {
   AuthUser,
   AuditLog,
   DeviceSession,
+  ImportMode,
   ImportSessionItem,
   QuickCommand,
   QuickConnectPayload,
@@ -206,14 +207,30 @@ export const api = {
   }> {
     return request('/api/v1/sessions/export');
   },
-  importSessions(items: ImportSessionItem[]): Promise<{
+  importSessions(
+    items: ImportSessionItem[],
+    mode: ImportMode = 'upsert',
+  ): Promise<{
     created: number;
+    updated: number;
     groups_created: number;
     errors: string[];
   }> {
     return request('/api/v1/sessions/import', {
       method: 'POST',
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ mode, items }),
+    });
+  },
+  batchDeleteSessions(ids: number[]): Promise<{ deleted: number }> {
+    return request('/api/v1/sessions/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+  batchMoveSessions(ids: number[], group_id: number | null): Promise<{ updated: number }> {
+    return request('/api/v1/sessions/batch-move', {
+      method: 'POST',
+      body: JSON.stringify({ ids, group_id }),
     });
   },
   deleteKnownHost(hostPort: string): Promise<{ status: string }> {

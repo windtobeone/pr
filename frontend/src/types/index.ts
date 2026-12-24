@@ -79,6 +79,8 @@ export interface QuickConnectPayload {
   notes: string;
 }
 
+export type ImportMode = 'upsert' | 'append';
+
 export interface ImportSessionItem {
   group_path: string;
   name: string;

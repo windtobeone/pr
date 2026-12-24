@@ -1,9 +1,16 @@
 package server
 
 import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,9 +52,14 @@ type importSessionItem struct {
 	Notes           string `json:"notes"`
 }
 
+func exactSessionKey(host, protocol string, port int) string {
+	return fmt.Sprintf("%s|%s|%d", strings.ToLower(strings.TrimSpace(host)), strings.ToLower(strings.TrimSpace(protocol)), port)
+}
+
 func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
+		Mode  string              `json:"mode"` // "upsert" (default) or "append"
 		Items []importSessionItem `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -63,7 +75,44 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "upsert"
+	}
+	if mode != "upsert" && mode != "append" {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "mode must be 'upsert' or 'append'")
+		return
+	}
+
+	// Load existing sessions for IP-based upsert matching.
+	existingSessions, err := s.store.ListSessions()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to load existing sessions")
+		return
+	}
+	byID := make(map[int64]*db.DeviceSession, len(existingSessions))
+	byExact := make(map[string]*db.DeviceSession, len(existingSessions))
+	byHost := make(map[string][]*db.DeviceSession, len(existingSessions))
+	rebuildIndices := func() {
+		clear(byExact)
+		clear(byHost)
+		for _, sess := range byID {
+			ek := exactSessionKey(sess.Host, sess.Protocol, sess.Port)
+			if _, exists := byExact[ek]; !exists {
+				byExact[ek] = sess
+			}
+			hl := strings.ToLower(strings.TrimSpace(sess.Host))
+			byHost[hl] = append(byHost[hl], sess)
+		}
+	}
+	for i := range existingSessions {
+		sess := existingSessions[i]
+		byID[sess.ID] = &sess
+	}
+	rebuildIndices()
+
 	createdCount := 0
+	updatedCount := 0
 	groupsCreated := 0
 	errs := make([]string, 0)
 
@@ -98,7 +147,32 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 		return parentID, nil
 	}
 
+	// Pre-count how many rows in this import batch share each host so multi-port rows
+	// for the same IP (e.g. 10.50.2.1:2201 and 10.50.2.1:2202) never collapse via host-only fallback.
+	batchHostCount := make(map[string]int, len(req.Items))
+	for _, item := range req.Items {
+		if hl := strings.ToLower(strings.TrimSpace(item.Host)); hl != "" {
+			batchHostCount[hl]++
+		}
+	}
+
+	findUpsertTarget := func(host, protocol string, port int) *db.DeviceSession {
+		if m, ok := byExact[exactSessionKey(host, protocol, port)]; ok {
+			return m
+		}
+		hl := strings.ToLower(strings.TrimSpace(host))
+		if batchHostCount[hl] > 1 {
+			return nil
+		}
+		candidates := byHost[hl]
+		if len(candidates) == 1 {
+			return candidates[0]
+		}
+		return nil
+	}
+
 	for idx, item := range req.Items {
+		explicitAuthType := strings.TrimSpace(item.AuthType)
 		payload := sessionPayload{
 			Name:            item.Name,
 			Protocol:        item.Protocol,
@@ -121,12 +195,59 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, fmt.Sprintf("第 %d 条 (%s): 分组创建失败: %v", idx+1, item.Host, gErr))
 			continue
 		}
+
+		var matched *db.DeviceSession
+		if mode == "upsert" {
+			matched = findUpsertTarget(payload.Host, payload.Protocol, payload.Port)
+		}
+
+		if matched != nil {
+			pwEnc := matched.PasswordEnc
+			if payload.Password != "" {
+				enc, cErr := crypto.EncryptString(s.cfg.MasterKey, payload.Password)
+				if cErr != nil {
+					errs = append(errs, fmt.Sprintf("第 %d 条 (%s): 加密失败", idx+1, item.Host))
+					continue
+				}
+				pwEnc = enc
+			}
+			authType := payload.AuthType
+			if explicitAuthType == "" && matched.AuthType != "" {
+				authType = matched.AuthType
+			}
+			updated, uErr := s.store.UpdateSession(&db.DeviceSession{
+				ID:              matched.ID,
+				GroupID:         gid,
+				Name:            payload.Name,
+				Protocol:        payload.Protocol,
+				Host:            payload.Host,
+				Port:            payload.Port,
+				Username:        payload.Username,
+				AuthType:        authType,
+				PasswordEnc:     pwEnc,
+				PrivateKeyEnc:   matched.PrivateKeyEnc,
+				PassphraseEnc:   matched.PassphraseEnc,
+				LegacySSH:       payload.LegacySSH,
+				Encoding:        payload.Encoding,
+				TelnetAutoLogin: payload.TelnetAutoLogin,
+				Notes:           payload.Notes,
+			})
+			if uErr != nil {
+				errs = append(errs, fmt.Sprintf("第 %d 条 (%s): 更新失败", idx+1, item.Host))
+				continue
+			}
+			byID[updated.ID] = updated
+			rebuildIndices()
+			updatedCount++
+			continue
+		}
+
 		pwEnc, cErr := crypto.EncryptString(s.cfg.MasterKey, payload.Password)
 		if cErr != nil {
 			errs = append(errs, fmt.Sprintf("第 %d 条 (%s): 加密失败", idx+1, item.Host))
 			continue
 		}
-		_, sErr := s.store.CreateSession(&db.DeviceSession{
+		created, sErr := s.store.CreateSession(&db.DeviceSession{
 			GroupID:         gid,
 			Name:            payload.Name,
 			Protocol:        payload.Protocol,
@@ -144,6 +265,8 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, fmt.Sprintf("第 %d 条 (%s): 保存失败", idx+1, item.Host))
 			continue
 		}
+		byID[created.ID] = created
+		rebuildIndices()
 		createdCount++
 	}
 
@@ -152,13 +275,151 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 		Username: u.Username,
 		Action:   "session_import",
 		ClientIP: s.clientIP(r),
-		Detail:   fmt.Sprintf("Imported %d sessions (%d groups created, %d errors)", createdCount, groupsCreated, len(errs)),
+		Detail:   fmt.Sprintf("Import(%s): %d created, %d updated, %d groups created, %d errors", mode, createdCount, updatedCount, groupsCreated, len(errs)),
 	})
+
+	s.syncInventorySnapshots()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created":        createdCount,
+		"updated":        updatedCount,
 		"groups_created": groupsCreated,
 		"errors":         errs,
 	})
 }
 
+// syncInventorySnapshots writes desensitized JSON and CSV snapshots into DATA_DIR
+// after any group/session mutation so the host always maintains live mirror files.
+func (s *Server) syncInventorySnapshots() {
+	if s.cfg == nil || strings.TrimSpace(s.cfg.DataDir) == "" {
+		return
+	}
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
+
+	groups, err := s.store.ListGroups()
+	if err != nil {
+		log.Printf("inventory snapshot: list groups failed: %v", err)
+		return
+	}
+	sessions, err := s.store.ListSessions()
+	if err != nil {
+		log.Printf("inventory snapshot: list sessions failed: %v", err)
+		return
+	}
+
+	jsonPayload := map[string]any{
+		"version":     1,
+		"exported_at": time.Now().UTC(),
+		"groups":      groups,
+		"sessions":    sessions,
+	}
+	jsonBytes, err := json.MarshalIndent(jsonPayload, "", "  ")
+	if err != nil {
+		log.Printf("inventory snapshot: marshal json failed: %v", err)
+		return
+	}
+	jsonBytes = append(jsonBytes, '\n')
+	if err := atomicWriteFile(filepath.Join(s.cfg.DataDir, "inventory.json"), jsonBytes, 0o600); err != nil {
+		log.Printf("inventory snapshot: write inventory.json failed: %v", err)
+	}
+
+	csvBytes := renderSessionsCSV(groups, sessions)
+	if err := atomicWriteFile(filepath.Join(s.cfg.DataDir, "inventory.csv"), csvBytes, 0o600); err != nil {
+		log.Printf("inventory snapshot: write inventory.csv failed: %v", err)
+	}
+}
+
+func buildGroupPathLookup(groups []db.SessionGroup) map[int64]string {
+	byID := make(map[int64]db.SessionGroup, len(groups))
+	for _, g := range groups {
+		byID[g.ID] = g
+	}
+	cache := make(map[int64]string, len(groups))
+	var resolve func(id int64, seen map[int64]struct{}) string
+	resolve = func(id int64, seen map[int64]struct{}) string {
+		if p, ok := cache[id]; ok {
+			return p
+		}
+		g, ok := byID[id]
+		if !ok {
+			return ""
+		}
+		if _, cycle := seen[id]; cycle {
+			return ""
+		}
+		seen[id] = struct{}{}
+		parentPath := ""
+		if g.ParentID != nil {
+			parentPath = resolve(*g.ParentID, seen)
+		}
+		full := g.Name
+		if parentPath != "" {
+			full = parentPath + "/" + g.Name
+		}
+		cache[id] = full
+		return full
+	}
+	for _, g := range groups {
+		resolve(g.ID, make(map[int64]struct{}))
+	}
+	return cache
+}
+
+func neutralizeCSVFormulaCell(val string) string {
+	if len(val) > 0 {
+		switch val[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			return "'" + val
+		}
+	}
+	return val
+}
+
+func renderSessionsCSV(groups []db.SessionGroup, sessions []db.DeviceSession) []byte {
+	pathMap := buildGroupPathLookup(groups)
+	var buf bytes.Buffer
+	buf.WriteString("\uFEFF")
+	w := csv.NewWriter(&buf)
+	w.UseCRLF = true
+	_ = w.Write([]string{
+		"group_path", "name", "protocol", "host", "port",
+		"username", "legacy_ssh", "encoding", "telnet_auto_login", "notes",
+	})
+	for _, sess := range sessions {
+		gp := ""
+		if sess.GroupID != nil {
+			gp = pathMap[*sess.GroupID]
+		}
+		legacy := "0"
+		if sess.LegacySSH {
+			legacy = "1"
+		}
+		autoLogin := "0"
+		if sess.TelnetAutoLogin {
+			autoLogin = "1"
+		}
+		_ = w.Write([]string{
+			neutralizeCSVFormulaCell(gp),
+			neutralizeCSVFormulaCell(sess.Name),
+			sess.Protocol,
+			neutralizeCSVFormulaCell(sess.Host),
+			strconv.Itoa(sess.Port),
+			neutralizeCSVFormulaCell(sess.Username),
+			legacy,
+			sess.Encoding,
+			autoLogin,
+			neutralizeCSVFormulaCell(sess.Notes),
+		})
+	}
+	w.Flush()
+	return buf.Bytes()
+}
+
+func atomicWriteFile(dest string, data []byte, perm os.FileMode) error {
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dest)
+}

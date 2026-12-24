@@ -12,6 +12,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -915,6 +917,169 @@ func TestWSSSHAuthFailureRetryAndAutoSave(t *testing.T) {
 	_ = ws2.Close()
 	if !sawShell2 {
 		t.Fatalf("expected second connect to authenticate directly with saved credentials, out=%q", out2.String())
+	}
+}
+
+func TestImportUpsertBatchOpsAndInventoryMirror(t *testing.T) {
+	srv, ts, client := newTestServer(t)
+
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/setup", map[string]string{
+		"username": "admin",
+		"password": "Password123!",
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("setup code=%d", code)
+	}
+
+	// 1. Initial import creates 3 devices (including two sharing same jump IP on different ports).
+	var imp1 struct {
+		Created       int      `json:"created"`
+		Updated       int      `json:"updated"`
+		GroupsCreated int      `json:"groups_created"`
+		Errors        []string `json:"errors"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions/import", map[string]any{
+		"mode": "upsert",
+		"items": []map[string]any{
+			{
+				"group_path": "机房A/核心",
+				"name":       "Old-SW-01",
+				"protocol":   "telnet",
+				"host":       "10.50.1.1",
+				"port":       23,
+				"username":   "netops",
+				"password":   "KeepThisSecret!",
+				"encoding":   "gbk",
+				"notes":      "old note",
+			},
+			{
+				"group_path": "跳板组",
+				"name":       "Jump-2201",
+				"protocol":   "ssh",
+				"host":       "10.50.2.1",
+				"port":       2201,
+				"username":   "ops",
+			},
+			{
+				"group_path": "跳板组",
+				"name":       "Jump-2202",
+				"protocol":   "ssh",
+				"host":       "10.50.2.1",
+				"port":       2202,
+				"username":   "ops",
+			},
+		},
+	}, &imp1); code != http.StatusOK {
+		t.Fatalf("initial import code=%d", code)
+	}
+	if imp1.Created != 3 || imp1.Updated != 0 || len(imp1.Errors) != 0 {
+		t.Fatalf("unexpected imp1: %+v", imp1)
+	}
+
+	// 2. Re-import with renamed 10.50.1.1 (switched telnet:23 -> ssh:22, empty password) + exact port update for 10.50.2.1:2202.
+	var imp2 struct {
+		Created int      `json:"created"`
+		Updated int      `json:"updated"`
+		Errors  []string `json:"errors"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions/import", map[string]any{
+		"mode": "upsert",
+		"items": []map[string]any{
+			{
+				"group_path": "机房B/核心新",
+				"name":       "Renamed-Core-SW-01",
+				"protocol":   "ssh",
+				"host":       "10.50.1.1",
+				"port":       22,
+				"username":   "admin",
+				"password":   "", // Empty password must preserve existing saved password!
+				"legacy_ssh": true,
+				"encoding":   "utf-8",
+				"notes":      "upgraded to ssh",
+			},
+			{
+				"group_path": "跳板组",
+				"name":       "Jump-2202-Updated",
+				"protocol":   "ssh",
+				"host":       "10.50.2.1",
+				"port":       2202,
+				"username":   "ops2",
+			},
+		},
+	}, &imp2); code != http.StatusOK {
+		t.Fatalf("upsert import code=%d", code)
+	}
+	if imp2.Created != 0 || imp2.Updated != 2 || len(imp2.Errors) != 0 {
+		t.Fatalf("expected 0 created & 2 updated, got %+v", imp2)
+	}
+
+	var listResp struct {
+		Sessions []db.DeviceSession `json:"sessions"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions", nil, &listResp); code != http.StatusOK {
+		t.Fatalf("list sessions code=%d", code)
+	}
+	if len(listResp.Sessions) != 3 {
+		t.Fatalf("expected 3 total sessions (no duplicates), got %d", len(listResp.Sessions))
+	}
+	var idsToDelete []int64
+	foundRenamed := false
+	for _, s := range listResp.Sessions {
+		if s.Host == "10.50.1.1" {
+			foundRenamed = true
+			if s.Name != "Renamed-Core-SW-01" || s.Protocol != "ssh" || s.Port != 22 || !s.HasPassword || s.Notes != "upgraded to ssh" {
+				t.Fatalf("unexpected upserted session: %+v", s)
+			}
+		} else {
+			idsToDelete = append(idsToDelete, s.ID)
+		}
+	}
+	if !foundRenamed {
+		t.Fatal("missing upserted 10.50.1.1 session")
+	}
+
+	// Verify server-side mirror files exist, reflect the rename, and NEVER leak plaintext password.
+	csvRaw, err := os.ReadFile(filepath.Join(srv.cfg.DataDir, "inventory.csv"))
+	if err != nil {
+		t.Fatalf("read inventory.csv: %v", err)
+	}
+	csvStr := string(csvRaw)
+	if !strings.Contains(csvStr, "Renamed-Core-SW-01") || !strings.Contains(csvStr, "Jump-2202-Updated") || strings.Contains(csvStr, "KeepThisSecret!") {
+		t.Fatalf("unexpected inventory.csv content: %s", csvStr)
+	}
+	jsonRaw, err := os.ReadFile(filepath.Join(srv.cfg.DataDir, "inventory.json"))
+	if err != nil {
+		t.Fatalf("read inventory.json: %v", err)
+	}
+	if !strings.Contains(string(jsonRaw), "Renamed-Core-SW-01") || strings.Contains(string(jsonRaw), "KeepThisSecret!") {
+		t.Fatalf("unexpected inventory.json content")
+	}
+
+	// 3. Batch move + batch delete remaining sessions and confirm mirror updates.
+	var moveRes struct {
+		Updated int64 `json:"updated"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions/batch-move", map[string]any{
+		"ids":      idsToDelete,
+		"group_id": nil,
+	}, &moveRes); code != http.StatusOK || moveRes.Updated != 2 {
+		t.Fatalf("batch-move code=%d res=%+v", code, moveRes)
+	}
+
+	var delRes struct {
+		Deleted int64 `json:"deleted"`
+	}
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions/batch-delete", map[string]any{
+		"ids": idsToDelete,
+	}, &delRes); code != http.StatusOK || delRes.Deleted != 2 {
+		t.Fatalf("batch-delete code=%d res=%+v", code, delRes)
+	}
+
+	csvAfterDel, err := os.ReadFile(filepath.Join(srv.cfg.DataDir, "inventory.csv"))
+	if err != nil {
+		t.Fatalf("read inventory.csv after delete: %v", err)
+	}
+	if strings.Contains(string(csvAfterDel), "Jump-2201") || strings.Contains(string(csvAfterDel), "Jump-2202-Updated") {
+		t.Fatalf("deleted sessions still present in inventory.csv: %s", string(csvAfterDel))
 	}
 }
 

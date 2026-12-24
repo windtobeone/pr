@@ -45,6 +45,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to create group")
 		return
 	}
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusCreated, g)
 }
 
@@ -86,6 +87,7 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to update group")
 		return
 	}
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusOK, g)
 }
 
@@ -116,6 +118,7 @@ func (s *Server) handleMoveGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to move group")
 		return
 	}
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusOK, g)
 }
 
@@ -134,6 +137,7 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "DB_ERROR", "Failed to delete group")
 		return
 	}
+	s.syncInventorySnapshots()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
