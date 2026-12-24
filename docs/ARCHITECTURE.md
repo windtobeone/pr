@@ -214,7 +214,7 @@
 | `passphrase_enc` | TEXT NOT NULL DEFAULT '' | AES-GCM 加密私钥口令 |
 | `legacy_ssh` | INTEGER NOT NULL DEFAULT 0 | `1` 启用老旧交换机 SSH 算法兼容 |
 | `encoding` | TEXT NOT NULL DEFAULT 'utf-8' | `utf-8` 或 `gbk` |
-| `telnet_auto_login` | INTEGER NOT NULL DEFAULT 0 | `1` 时检测到登录提示自动填充用户名密码 |
+| `telnet_auto_login` | INTEGER NOT NULL DEFAULT 0 | `1` 时检测到登录提示自动填充用户名密码（前端切换至 Telnet+密码认证以及批量导入 Telnet 设备未显式指定该字段时默认启用，`interactive` 交互式认证下强制关闭） |
 | `notes` | TEXT NOT NULL DEFAULT '' | 备注 |
 | `created_at` | DATETIME NOT NULL | 创建时间 |
 | `updated_at` | DATETIME NOT NULL | 更新时间 |

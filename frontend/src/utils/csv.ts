@@ -216,6 +216,15 @@ function parseOptionalAuthType(raw: unknown): AuthType | undefined {
   return undefined;
 }
 
+function resolveTelnetAutoLogin(proto: 'ssh' | 'telnet', authType: AuthType | undefined, raw: unknown): boolean {
+  if (proto !== 'telnet' || authType === 'interactive') return false;
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+    return true;
+  }
+  if (typeof raw === 'boolean') return raw;
+  return toBool(String(raw));
+}
+
 export function parseImportContent(rawText: string): ImportSessionItem[] {
   const trimmed = rawText.replace(/^\uFEFF/, '').trim();
   if (!trimmed) return [];
@@ -226,37 +235,45 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
       | { groups?: SessionGroup[]; sessions?: Array<Partial<DeviceSession> & { group_path?: string; password?: string }> };
 
     if (Array.isArray(parsed)) {
-      return parsed.map((item) => ({
-        group_path: String(item.group_path || ''),
-        name: String(item.name || item.host || ''),
-        protocol: item.protocol === 'telnet' ? 'telnet' : 'ssh',
-        host: String(item.host || ''),
-        port: Number(item.port) || (item.protocol === 'telnet' ? 23 : 22),
-        username: String(item.username || ''),
-        auth_type: parseOptionalAuthType(item.auth_type),
-        password: item.password ? String(item.password) : '',
-        legacy_ssh: Boolean(item.legacy_ssh),
-        encoding: item.encoding === 'gbk' ? 'gbk' : 'utf-8',
-        telnet_auto_login: Boolean(item.telnet_auto_login),
-        notes: String(item.notes || ''),
-      }));
+      return parsed.map((item) => {
+        const proto = item.protocol === 'telnet' ? 'telnet' : 'ssh';
+        const authType = parseOptionalAuthType(item.auth_type);
+        return {
+          group_path: String(item.group_path || ''),
+          name: String(item.name || item.host || ''),
+          protocol: proto,
+          host: String(item.host || ''),
+          port: Number(item.port) || (proto === 'telnet' ? 23 : 22),
+          username: String(item.username || ''),
+          auth_type: authType,
+          password: item.password ? String(item.password) : '',
+          legacy_ssh: Boolean(item.legacy_ssh),
+          encoding: item.encoding === 'gbk' ? 'gbk' : 'utf-8',
+          telnet_auto_login: resolveTelnetAutoLogin(proto, authType, (item as { telnet_auto_login?: unknown }).telnet_auto_login),
+          notes: String(item.notes || ''),
+        };
+      });
     }
 
     const pathMap = buildGroupPathMap(parsed.groups || []);
-    return (parsed.sessions || []).map((s) => ({
-      group_path: s.group_path ?? (s.group_id ? pathMap.get(s.group_id) || '' : ''),
-      name: String(s.name || s.host || ''),
-      protocol: s.protocol === 'telnet' ? 'telnet' : 'ssh',
-      host: String(s.host || ''),
-      port: Number(s.port) || (s.protocol === 'telnet' ? 23 : 22),
-      username: String(s.username || ''),
-      auth_type: parseOptionalAuthType(s.auth_type),
-      password: s.password ? String(s.password) : '',
-      legacy_ssh: Boolean(s.legacy_ssh),
-      encoding: s.encoding === 'gbk' ? 'gbk' : 'utf-8',
-      telnet_auto_login: Boolean(s.telnet_auto_login),
-      notes: String(s.notes || ''),
-    }));
+    return (parsed.sessions || []).map((s) => {
+      const proto = s.protocol === 'telnet' ? 'telnet' : 'ssh';
+      const authType = parseOptionalAuthType(s.auth_type);
+      return {
+        group_path: s.group_path ?? (s.group_id ? pathMap.get(s.group_id) || '' : ''),
+        name: String(s.name || s.host || ''),
+        protocol: proto,
+        host: String(s.host || ''),
+        port: Number(s.port) || (proto === 'telnet' ? 23 : 22),
+        username: String(s.username || ''),
+        auth_type: authType,
+        password: s.password ? String(s.password) : '',
+        legacy_ssh: Boolean(s.legacy_ssh),
+        encoding: s.encoding === 'gbk' ? 'gbk' : 'utf-8',
+        telnet_auto_login: resolveTelnetAutoLogin(proto, authType, s.telnet_auto_login),
+        notes: String(s.notes || ''),
+      };
+    });
   }
 
   const rows = parseCSVRows(trimmed);
@@ -270,6 +287,7 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
       return i >= 0 && i < cols.length ? cols[i].trim() : '';
     };
     const proto = get('protocol').toLowerCase() === 'telnet' ? 'telnet' : 'ssh';
+    const authType = parseOptionalAuthType(get('auth_type'));
     const portNum = Number(get('port')) || (proto === 'telnet' ? 23 : 22);
     return {
       group_path: get('group_path') || get('group'),
@@ -278,11 +296,11 @@ export function parseImportContent(rawText: string): ImportSessionItem[] {
       host: get('host'),
       port: portNum,
       username: get('username'),
-      auth_type: parseOptionalAuthType(get('auth_type')),
+      auth_type: authType,
       password: get('password'),
       legacy_ssh: toBool(get('legacy_ssh')),
       encoding: get('encoding').toLowerCase() === 'gbk' ? 'gbk' : 'utf-8',
-      telnet_auto_login: toBool(get('telnet_auto_login')),
+      telnet_auto_login: resolveTelnetAutoLogin(proto, authType, get('telnet_auto_login')),
       notes: get('notes'),
     };
   });

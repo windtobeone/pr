@@ -1368,3 +1368,66 @@ func TestWSSSHLegacyAutoFallbackAndPersist(t *testing.T) {
 	}
 }
 
+func TestImportTelnetAutoLoginDefaults(t *testing.T) {
+	_, ts, client := newTestServer(t)
+
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/auth/setup", map[string]string{
+		"username": "admin",
+		"password": "Password123!",
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("setup code=%d", code)
+	}
+
+	if code := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/sessions/import", map[string]any{
+		"mode": "upsert",
+		"items": []map[string]any{
+			{
+				"name":     "Telnet-Default-On",
+				"protocol": "telnet",
+				"host":     "10.70.1.1",
+				"port":     23,
+				"username": "adm",
+				"password": "secret",
+			},
+			{
+				"name":              "Telnet-Explicit-Off",
+				"protocol":          "telnet",
+				"host":              "10.70.1.2",
+				"port":              23,
+				"username":          "adm",
+				"telnet_auto_login": false,
+			},
+			{
+				"name":      "Telnet-Interactive-Off",
+				"protocol":  "telnet",
+				"host":      "10.70.1.3",
+				"port":      23,
+				"username":  "adm",
+				"auth_type": "interactive",
+			},
+		},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("import code=%d", code)
+	}
+
+	var listResp struct {
+		Sessions []db.DeviceSession `json:"sessions"`
+	}
+	if code := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/sessions", nil, &listResp); code != http.StatusOK {
+		t.Fatalf("list sessions code=%d", code)
+	}
+	byHost := make(map[string]db.DeviceSession, len(listResp.Sessions))
+	for _, s := range listResp.Sessions {
+		byHost[s.Host] = s
+	}
+	if !byHost["10.70.1.1"].TelnetAutoLogin {
+		t.Fatalf("expected Telnet session omitting telnet_auto_login to default to true, got %+v", byHost["10.70.1.1"])
+	}
+	if byHost["10.70.1.2"].TelnetAutoLogin {
+		t.Fatalf("expected explicit telnet_auto_login=false to be preserved, got %+v", byHost["10.70.1.2"])
+	}
+	if byHost["10.70.1.3"].TelnetAutoLogin {
+		t.Fatalf("expected interactive Telnet session to disable telnet_auto_login, got %+v", byHost["10.70.1.3"])
+	}
+}
+

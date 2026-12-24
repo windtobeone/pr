@@ -48,8 +48,18 @@ type importSessionItem struct {
 	Password        string `json:"password"`
 	LegacySSH       bool   `json:"legacy_ssh"`
 	Encoding        string `json:"encoding"`
-	TelnetAutoLogin bool   `json:"telnet_auto_login"`
+	TelnetAutoLogin *bool  `json:"telnet_auto_login,omitempty"`
 	Notes           string `json:"notes"`
+}
+
+func resolveImportTelnetAutoLogin(protocol, authType string, raw *bool) bool {
+	if protocol != "telnet" || authType == "interactive" {
+		return false
+	}
+	if raw == nil {
+		return true
+	}
+	return *raw
 }
 
 func exactSessionKey(host, protocol string, port int) string {
@@ -102,7 +112,7 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 				Password:        item.Password,
 				LegacySSH:       item.LegacySSH,
 				Encoding:        item.Encoding,
-				TelnetAutoLogin: item.TelnetAutoLogin,
+				TelnetAutoLogin: item.TelnetAutoLogin != nil && *item.TelnetAutoLogin,
 				Notes:           item.Notes,
 			}
 			if err := normalizeSessionPayload(&check); err != nil {
@@ -213,13 +223,14 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 			Password:        item.Password,
 			LegacySSH:       item.LegacySSH,
 			Encoding:        item.Encoding,
-			TelnetAutoLogin: item.TelnetAutoLogin,
+			TelnetAutoLogin: item.TelnetAutoLogin != nil && *item.TelnetAutoLogin,
 			Notes:           item.Notes,
 		}
 		if err := normalizeSessionPayload(&payload); err != nil {
 			errs = append(errs, fmt.Sprintf("第 %d 条 (%s): %s", idx+1, item.Host, err.Error()))
 			continue
 		}
+		payload.TelnetAutoLogin = resolveImportTelnetAutoLogin(payload.Protocol, payload.AuthType, item.TelnetAutoLogin)
 		gid, gErr := ensureGroupPath(item.GroupPath)
 		if gErr != nil {
 			errs = append(errs, fmt.Sprintf("第 %d 条 (%s): 分组创建失败: %v", idx+1, item.Host, gErr))
@@ -245,6 +256,7 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 			if explicitAuthType == "" && matched.AuthType != "" {
 				authType = matched.AuthType
 			}
+			telnetAutoLogin := resolveImportTelnetAutoLogin(payload.Protocol, authType, item.TelnetAutoLogin)
 			updated, uErr := s.store.UpdateSession(&db.DeviceSession{
 				ID:              matched.ID,
 				GroupID:         gid,
@@ -259,7 +271,7 @@ func (s *Server) handleImportSessions(w http.ResponseWriter, r *http.Request) {
 				PassphraseEnc:   matched.PassphraseEnc,
 				LegacySSH:       payload.LegacySSH,
 				Encoding:        payload.Encoding,
-				TelnetAutoLogin: payload.TelnetAutoLogin,
+				TelnetAutoLogin: telnetAutoLogin,
 				Notes:           payload.Notes,
 			})
 			if uErr != nil {

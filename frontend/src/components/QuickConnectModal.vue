@@ -44,7 +44,7 @@
 
           <div class="form-group">
             <label>认证方式</label>
-            <select v-model="form.auth_type" class="input-field">
+            <select v-model="form.auth_type" class="input-field" @change="onAuthTypeChange">
               <option value="password">密码 (留空则连接时提示)</option>
               <option v-if="form.protocol === 'ssh'" value="private_key">SSH 私钥</option>
               <option value="interactive">交互式手输 (每次提示账号密码)</option>
@@ -74,7 +74,7 @@
             </label>
           </div>
 
-          <div v-if="form.protocol === 'telnet'" class="form-group full">
+          <div v-if="form.protocol === 'telnet' && form.auth_type !== 'interactive'" class="form-group full">
             <label class="checkbox-row">
               <input v-model="form.telnet_auto_login" type="checkbox" />
               <span>自动填充 Username/Password 登录提示</span>
@@ -134,11 +134,19 @@ const connecting = ref(false);
 const errorMsg = ref('');
 
 function onProtocolChange() {
-  if (form.protocol === 'ssh' && form.port === 23) {
-    form.port = 22;
+  if (form.protocol === 'ssh') {
+    if (form.port === 23) form.port = 22;
+    form.telnet_auto_login = false;
   } else if (form.protocol === 'telnet') {
     if (form.port === 22) form.port = 23;
     if (form.auth_type === 'private_key') form.auth_type = 'password';
+    form.telnet_auto_login = form.auth_type !== 'interactive';
+  }
+}
+
+function onAuthTypeChange() {
+  if (form.protocol === 'telnet') {
+    form.telnet_auto_login = form.auth_type !== 'interactive';
   }
 }
 

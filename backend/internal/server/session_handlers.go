@@ -96,6 +96,9 @@ func normalizeSessionPayload(req *sessionPayload) error {
 	if req.AuthType != "password" && req.AuthType != "private_key" && req.AuthType != "interactive" {
 		return errors.New("auth_type must be 'password', 'private_key', or 'interactive'")
 	}
+	if req.Protocol != "telnet" || req.AuthType == "interactive" {
+		req.TelnetAutoLogin = false
+	}
 	return nil
 }
 

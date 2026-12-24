@@ -89,7 +89,7 @@ func DialTelnet(spec ConnectionSpec, cols, rows int) (*TelnetClient, error) {
 		encoding:  NormalizeEncoding(spec.Encoding),
 		cols:      cols,
 		rows:      rows,
-		autoLogin: spec.TelnetAutoLogin,
+		autoLogin: spec.TelnetAutoLogin && spec.AuthType != "interactive",
 		username:  spec.Username,
 		password:  spec.Password,
 	}
@@ -291,7 +291,12 @@ func (c *TelnetClient) maybeAutoLogin(text []byte) {
 	lower := strings.ToLower(strings.TrimSpace(c.promptTailBuf))
 
 	if !c.sentUsername && c.username != "" {
-		if strings.HasSuffix(lower, "username:") || strings.HasSuffix(lower, "login:") || strings.HasSuffix(lower, "user:") {
+		if strings.HasSuffix(lower, "username:") ||
+			strings.HasSuffix(lower, "user name:") ||
+			strings.HasSuffix(lower, "login:") ||
+			strings.HasSuffix(lower, "login as:") ||
+			strings.HasSuffix(lower, "user:") ||
+			strings.HasSuffix(lower, "account:") {
 			c.sentUsername = true
 			c.promptTailBuf = ""
 			_ = c.writeRaw(append(EncodeToDevice(c.encoding, []byte(c.username)), '\r', '\n'))
@@ -299,7 +304,9 @@ func (c *TelnetClient) maybeAutoLogin(text []byte) {
 		}
 	}
 	if !c.sentPassword && c.password != "" {
-		if strings.HasSuffix(lower, "password:") || strings.HasSuffix(lower, "pass:") {
+		if strings.HasSuffix(lower, "password:") ||
+			strings.HasSuffix(lower, "pass:") ||
+			strings.HasSuffix(lower, "passcode:") {
 			c.sentPassword = true
 			c.autoLogin = false
 			c.promptTailBuf = ""

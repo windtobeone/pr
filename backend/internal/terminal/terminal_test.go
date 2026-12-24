@@ -90,6 +90,85 @@ func TestTelnetClientNegotiationAndIO(t *testing.T) {
 	}
 }
 
+func TestTelnetAutoLoginAndInteractiveBypass(t *testing.T) {
+	runCase := func(authType string, autoLogin bool) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+
+		received := make(chan string, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				received <- ""
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("User Access Verification\r\n\r\nUsername: "))
+
+			buf := make([]byte, 512)
+			_ = conn.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+			var total []byte
+			sentPWPrompt := false
+			for {
+				n, rErr := conn.Read(buf)
+				if n > 0 {
+					total = append(total, buf[:n]...)
+					if !sentPWPrompt && bytes.Contains(total, []byte("adm\r\n")) {
+						sentPWPrompt = true
+						_, _ = conn.Write([]byte("Password: "))
+					}
+					if bytes.Contains(total, []byte("Pass123!\r\n")) {
+						break
+					}
+				}
+				if rErr != nil {
+					break
+				}
+			}
+			received <- string(total)
+		}()
+
+		tc, err := DialTelnet(ConnectionSpec{
+			Protocol:        "telnet",
+			Host:            "127.0.0.1",
+			Port:            ln.Addr().(*net.TCPAddr).Port,
+			Username:        "adm",
+			AuthType:        authType,
+			Password:        "Pass123!",
+			TelnetAutoLogin: autoLogin,
+			Encoding:        "utf-8",
+		}, 120, 36)
+		if err != nil {
+			t.Fatalf("DialTelnet failed: %v", err)
+		}
+		defer tc.Close()
+
+		go func() {
+			b := make([]byte, 256)
+			for {
+				if _, err := tc.Read(b); err != nil {
+					return
+				}
+			}
+		}()
+
+		return <-received
+	}
+
+	gotAuto := runCase("password", true)
+	if !strings.Contains(gotAuto, "adm\r\n") || !strings.Contains(gotAuto, "Pass123!\r\n") {
+		t.Fatalf("expected telnet auto-login to send username and password with CRLF, got %q", gotAuto)
+	}
+
+	gotInteractive := runCase("interactive", true)
+	if strings.Contains(gotInteractive, "adm") || strings.Contains(gotInteractive, "Pass123!") {
+		t.Fatalf("expected interactive auth_type to suppress telnet auto-login, got %q", gotInteractive)
+	}
+}
+
 func TestSSHClientMockRoundTrip(t *testing.T) {
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
