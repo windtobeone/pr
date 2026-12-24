@@ -140,7 +140,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { api, ApiError, setUnauthorizedHandler } from './api/client';
+import { api, ApiError, setRequestSuccessHandler, setUnauthorizedHandler } from './api/client';
 import AccountSecurityModal from './components/AccountSecurityModal.vue';
 import AuditModal from './components/AuditModal.vue';
 import DialogModal from './components/DialogModal.vue';
@@ -782,12 +782,18 @@ onMounted(() => {
       bootstrapError.value = '登录状态已过期，请重新登录';
     }
   });
+  setRequestSuccessHandler(() => {
+    if (bannerError.value) {
+      bannerError.value = '';
+    }
+  });
   void bootstrap();
   window.addEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 
 onBeforeUnmount(() => {
   setUnauthorizedHandler(null);
+  setRequestSuccessHandler(null);
   window.removeEventListener('keydown', handleGlobalKeydown, { capture: true });
 });
 </script>

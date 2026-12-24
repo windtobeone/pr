@@ -143,14 +143,14 @@
                 @change="toggleSelectGroup(ungroupedSessionIds, !allUngroupedSelected)"
               />
               <span class="tree-chevron" :class="{ empty: ungroupedSessions.length === 0 }">
-                {{ ungroupedSessions.length > 0 ? (ungroupedExpanded ? '▾' : '▸') : '•' }}
+                {{ ungroupedSessions.length > 0 ? (isUngroupedExpanded ? '▾' : '▸') : '•' }}
               </span>
               <span>🗂️</span>
               <span>未分组会话</span>
               <span class="mini-tag">{{ ungroupedSessions.length }}</span>
             </div>
           </div>
-          <div v-if="ungroupedSessions.length > 0 && ungroupedExpanded" class="tree-children">
+          <div v-if="ungroupedSessions.length > 0 && isUngroupedExpanded" class="tree-children">
             <SessionItemRow
               v-for="sess in ungroupedSessions"
               :key="sess.id"
@@ -232,8 +232,9 @@ const AUTO_SCROLL_STEP_PX = 7;
 const sidebarTreeRef = ref<HTMLElement | null>(null);
 const collapsed = ref(false);
 const filterText = ref('');
-const ungroupedExpanded = ref(true);
-const collapsedGroupIds = reactive(new Set<number>());
+const ungroupedExpanded = ref(false);
+const expandedGroupIds = reactive(new Set<number>());
+const isUngroupedExpanded = computed(() => Boolean(filterText.value.trim()) || ungroupedExpanded.value);
 
 const batchMode = ref(false);
 const selectedIds = reactive(new Set<number>());
@@ -292,6 +293,16 @@ const dragTargetHint = computed(() => {
   }
   return '';
 });
+
+watch(
+  () => props.groups,
+  (list) => {
+    const valid = new Set(list.map((g) => g.id));
+    for (const id of Array.from(expandedGroupIds)) {
+      if (!valid.has(id)) expandedGroupIds.delete(id);
+    }
+  },
+);
 
 watch(
   () => props.sessions,
@@ -466,12 +477,12 @@ function updateDropTargetAt(clientX: number, clientY: number) {
     const gid = Number(groupEl.dataset.dropGroupId);
     if (Number.isFinite(gid) && canDropOnGroup(gid)) {
       dragOverGroupId.value = gid;
-      if (collapsedGroupIds.has(gid)) {
+      if (!expandedGroupIds.has(gid)) {
         if (hoverExpandGroupId !== gid) {
           clearHoverExpandTimer();
           hoverExpandGroupId = gid;
           hoverExpandTimer = window.setTimeout(() => {
-            collapsedGroupIds.delete(gid);
+            expandedGroupIds.add(gid);
             hoverExpandTimer = null;
           }, 550);
         }
@@ -571,12 +582,13 @@ function onWindowPointerUp() {
   }
 
   if (overUngrouped && active.kind === 'session') {
+    ungroupedExpanded.value = true;
     emit('move-session', active.id, null);
     return;
   }
 
   if (overGroupId !== null) {
-    collapsedGroupIds.delete(overGroupId);
+    expandedGroupIds.add(overGroupId);
     if (active.kind === 'session') {
       emit('move-session', active.id, overGroupId);
     } else {
@@ -632,14 +644,14 @@ function onTreeClickCapture(e: MouseEvent) {
 
 function isExpanded(groupId: number): boolean {
   if (filterText.value.trim()) return true;
-  return !collapsedGroupIds.has(groupId);
+  return expandedGroupIds.has(groupId);
 }
 
 function toggleGroup(groupId: number) {
-  if (collapsedGroupIds.has(groupId)) {
-    collapsedGroupIds.delete(groupId);
+  if (expandedGroupIds.has(groupId)) {
+    expandedGroupIds.delete(groupId);
   } else {
-    collapsedGroupIds.add(groupId);
+    expandedGroupIds.add(groupId);
   }
 }
 

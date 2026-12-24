@@ -25,9 +25,14 @@ export class ApiError extends Error {
 const REQUEST_TIMEOUT_MS = 15000;
 
 let unauthorizedHandler: (() => void) | null = null;
+let requestSuccessHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
+}
+
+export function setRequestSuccessHandler(handler: (() => void) | null) {
+  requestSuccessHandler = handler;
 }
 
 const AUTH_CREDENTIAL_CHECK_PATHS = new Set([
@@ -37,6 +42,16 @@ const AUTH_CREDENTIAL_CHECK_PATHS = new Set([
   '/api/v1/auth/2fa/disable',
 ]);
 
+function canRetryTransientNetworkError(path: string, method: string): boolean {
+  const m = method.toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return true;
+  return m === 'POST' && path === '/api/v1/terminal/tickets';
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined),
@@ -45,25 +60,51 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQU
     headers['Content-Type'] = 'application/json';
   }
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const method = init.method || 'GET';
+  const maxAttempts = canRetryTransientNetworkError(path, method) ? 2 : 1;
 
-  let resp: Response;
-  try {
-    resp = await fetch(path, {
-      ...init,
-      headers,
-      credentials: 'same-origin',
-      signal: controller.signal,
-    });
-  } catch {
-    throw new ApiError(
-      0,
-      'NETWORK_OR_TIMEOUT',
-      '请求超时或连接已被安全策略限制，请检查网络或稍后再试',
-    );
-  } finally {
-    window.clearTimeout(timer);
+  let resp: Response | null = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let timedOut = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      resp = await fetch(path, {
+        ...init,
+        headers,
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      break;
+    } catch (err) {
+      const isTimeout = timedOut || (err instanceof DOMException && err.name === 'AbortError');
+      if (isTimeout) {
+        throw new ApiError(
+          0,
+          'REQUEST_TIMEOUT',
+          '请求超时（超过 15 秒未收到服务器响应），请检查网络或安全策略后重试',
+        );
+      }
+      if (attempt < maxAttempts) {
+        await delay(250);
+        continue;
+      }
+      throw new ApiError(
+        0,
+        'NETWORK_ERROR',
+        '网络连接中断或已被重置，请检查网络与服务状态后重试',
+      );
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  if (!resp) {
+    throw new ApiError(0, 'NETWORK_ERROR', '网络连接中断或已被重置，请检查网络与服务状态后重试');
   }
 
   const text = await resp.text();
@@ -94,6 +135,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQU
       String(data.error || resp.statusText || '请求失败'),
     );
   }
+  requestSuccessHandler?.();
   return data as T;
 }
 

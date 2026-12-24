@@ -121,6 +121,15 @@
   grid-column: 1 / -1;
 }
 
+.protocol-options-slot {
+  min-height: 24px;
+  justify-content: flex-start;
+}
+
+.protocol-options-slot.is-editing {
+  min-height: 64px;
+}
+
 .form-group label {
   font-size: 12px;
   line-height: 16px;

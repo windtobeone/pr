@@ -67,15 +67,12 @@
             </div>
           </template>
 
-          <div v-if="form.protocol === 'ssh'" class="form-group full">
-            <label class="checkbox-row">
+          <div class="form-group full protocol-options-slot">
+            <label v-if="form.protocol === 'ssh'" class="checkbox-row">
               <input v-model="form.legacy_ssh" type="checkbox" />
               <span>启用老旧网络设备 SSH 算法兼容 (SHA1 / CBC / ssh-rsa)</span>
             </label>
-          </div>
-
-          <div v-if="form.protocol === 'telnet' && form.auth_type !== 'interactive'" class="form-group full">
-            <label class="checkbox-row">
+            <label v-else-if="form.auth_type !== 'interactive'" class="checkbox-row">
               <input v-model="form.telnet_auto_login" type="checkbox" />
               <span>自动填充 Username/Password 登录提示</span>
             </label>

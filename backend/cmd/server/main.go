@@ -37,10 +37,18 @@ func main() {
 		log.Fatalf("server init error: %v", err)
 	}
 
+	http2Cfg := &http.HTTP2Config{
+		SendPingTimeout:  25 * time.Second,
+		PingTimeout:      10 * time.Second,
+		WriteByteTimeout: 30 * time.Second,
+	}
+
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		HTTP2:             http2Cfg,
 	}
 
 	var tlsServer *http.Server
@@ -59,6 +67,8 @@ func main() {
 			Addr:              cfg.TLSListenAddr,
 			Handler:           srv.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			HTTP2:             http2Cfg,
 			TLSConfig: &tls.Config{
 				Certificates: []tls.Certificate{cert},
 				MinVersion:   tls.VersionTLS12,

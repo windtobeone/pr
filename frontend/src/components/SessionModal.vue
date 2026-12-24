@@ -108,21 +108,24 @@
             </div>
           </template>
 
-          <div v-if="form.protocol === 'ssh'" class="form-group full">
-            <label class="checkbox-row">
-              <input v-model="form.legacy_ssh" type="checkbox" />
-              <span>启用老旧网络设备 SSH 兼容算法 (SHA1 / CBC / ssh-rsa，适配老思科/华为/H3C)</span>
-            </label>
-            <div v-if="editingSession && form.host.trim()" style="display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap">
-              <button class="btn btn-sm" type="button" :disabled="resettingHostKey" @click="resetKnownHost">
-                {{ resettingHostKey ? '清理中...' : '🔑 重置已信任 SSH 主机指纹' }}
-              </button>
-              <span v-if="hostKeyMsg" style="font-size: 11.5px; color: var(--text-secondary)">{{ hostKeyMsg }}</span>
-            </div>
-          </div>
+          <div class="form-group full protocol-options-slot" :class="{ 'is-editing': Boolean(editingSession) }">
+            <template v-if="form.protocol === 'ssh'">
+              <label class="checkbox-row">
+                <input v-model="form.legacy_ssh" type="checkbox" />
+                <span>启用老旧网络设备 SSH 兼容算法 (SHA1 / CBC / ssh-rsa，适配老思科/华为/H3C)</span>
+              </label>
+              <div
+                v-if="editingSession && form.host.trim()"
+                style="display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap"
+              >
+                <button class="btn btn-sm" type="button" :disabled="resettingHostKey" @click="resetKnownHost">
+                  {{ resettingHostKey ? '清理中...' : '🔑 重置已信任 SSH 主机指纹' }}
+                </button>
+                <span v-if="hostKeyMsg" style="font-size: 11.5px; color: var(--text-secondary)">{{ hostKeyMsg }}</span>
+              </div>
+            </template>
 
-          <div v-if="form.protocol === 'telnet' && form.auth_type !== 'interactive'" class="form-group full">
-            <label class="checkbox-row">
+            <label v-else-if="form.auth_type !== 'interactive'" class="checkbox-row">
               <input v-model="form.telnet_auto_login" type="checkbox" />
               <span>检测到 Username:/Password: 提示时自动填充凭据</span>
             </label>
