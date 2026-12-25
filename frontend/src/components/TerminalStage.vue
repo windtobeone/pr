@@ -97,7 +97,11 @@
             </span>
           </div>
           <div class="pane-infobar-actions">
-            <button class="icon-btn" title="重新连接当前会话" @click="$emit('reconnect-tab', activeTabForPane(paneIdx)!.tabId)">
+            <button
+              class="icon-btn"
+              title="重新连接当前会话 (Alt+R)"
+              @click="$emit('reconnect-tab', activeTabForPane(paneIdx)!.tabId)"
+            >
               🔄
             </button>
             <button class="icon-btn" title="导出当前屏幕日志 (.log)" @click="exportTabLog(activeTabForPane(paneIdx)!)">
@@ -160,7 +164,7 @@
       @click.stop
     >
       <template v-if="contextMenu.kind === 'tab'">
-        <button class="ctx-menu-item" @click="ctxAction('reconnect')">🔄 重新连接</button>
+        <button class="ctx-menu-item" @click="ctxAction('reconnect')">🔄 重新连接 (Alt+R)</button>
         <button class="ctx-menu-item" @click="ctxAction('duplicate')">📑 复制标签页</button>
         <button v-if="visiblePaneCount > 1" class="ctx-menu-item" @click="ctxAction('move-pane')">⇄ 移至下一分屏</button>
         <div class="ctx-menu-sep"></div>
@@ -175,7 +179,7 @@
         <button class="ctx-menu-item" @click="ctxAction('clear')">🧹 清空本地缓冲</button>
         <button class="ctx-menu-item" @click="ctxAction('export-log')">💾 导出屏幕日志</button>
         <div class="ctx-menu-sep"></div>
-        <button class="ctx-menu-item" @click="ctxAction('reconnect')">🔄 重新连接</button>
+        <button class="ctx-menu-item" @click="ctxAction('reconnect')">🔄 重新连接 (Alt+R)</button>
       </template>
     </div>
 
@@ -194,6 +198,7 @@
           @open-context-menu="openTerminalContextMenu"
           @session-updated="$emit('session-updated')"
           @legacy-enabled="(id) => $emit('tab-legacy-enabled', id)"
+          @request-reconnect="(id) => $emit('reconnect-tab', id)"
           @notice="showHudNotice"
         />
       </Teleport>

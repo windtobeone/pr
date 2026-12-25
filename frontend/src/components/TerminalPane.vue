@@ -34,6 +34,7 @@ const emit = defineEmits<{
   (e: 'open-context-menu', tabId: string, x: number, y: number, hasSelection: boolean): void;
   (e: 'session-updated'): void;
   (e: 'legacy-enabled', tabId: string): void;
+  (e: 'request-reconnect', tabId: string): void;
   (e: 'notice', message: string): void;
 }>();
 
@@ -104,6 +105,13 @@ let ws: WebSocket | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let heartbeatTimer: number | null = null;
 let printedNoteBanner = false;
+let printedReconnectHint = false;
+
+function writeReconnectHint() {
+  if (!term || printedReconnectHint) return;
+  printedReconnectHint = true;
+  term.writeln('\x1b[90m[NetOps] 按 Enter / R / Alt+R / Ctrl+R 可立即重连\x1b[0m');
+}
 
 function showNotice(msg: string) {
   emit('notice', msg);
@@ -234,6 +242,7 @@ function connectWS(ticket: string) {
     ws = null;
   }
 
+  printedReconnectHint = false;
   emit('state-change', props.tab.tabId, 'connecting');
   const cols = term.cols || 120;
   const rows = term.rows || 36;
@@ -260,7 +269,8 @@ function connectWS(ticket: string) {
             }
             fitAndResize();
           } else if (msg.state === 'connecting') {
-            emit('state-change', props.tab.tabId, 'connecting');
+            printedReconnectHint = false;
+  emit('state-change', props.tab.tabId, 'connecting');
             term.writeln(`\x1b[33m[NetOps] ${msg.message}\x1b[0m`);
             if (props.tab.notes && !printedNoteBanner) {
               printedNoteBanner = true;
@@ -269,6 +279,7 @@ function connectWS(ticket: string) {
           } else if (msg.state === 'closed') {
             emit('state-change', props.tab.tabId, 'closed');
             term.writeln(`\r\n\x1b[31m[NetOps] ${msg.message || 'Session closed'}\x1b[0m`);
+            writeReconnectHint();
           }
         } else if (msg.type === 'error') {
           emit('state-change', props.tab.tabId, 'error');
@@ -293,8 +304,14 @@ function connectWS(ticket: string) {
   };
 
   sock.onclose = () => {
-    if (ws === sock && props.tab.state !== 'error') {
-      emit('state-change', props.tab.tabId, 'closed');
+    if (ws === sock) {
+      if (props.tab.state !== 'error') {
+        emit('state-change', props.tab.tabId, 'closed');
+      }
+      if (!printedReconnectHint && term) {
+        term.writeln('\r\n\x1b[31m[NetOps] 连接已断开\x1b[0m');
+        writeReconnectHint();
+      }
     }
   };
 }
@@ -347,8 +364,30 @@ onMounted(() => {
     if (e.key === 'F1') {
       return false;
     }
-    if (e.altKey && !ctrlOrMeta && ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'w', 'q', 'm', 'h', 'f'].includes(key)) {
+    if (e.altKey && !ctrlOrMeta && ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'w', 'q', 'm', 'h', 'f', 'r'].includes(key)) {
       return false;
+    }
+
+    // Disconnected quick-reconnect (MobaXterm-style): Enter or R reconnects immediately
+    if (
+      (props.tab.state === 'closed' || props.tab.state === 'error') &&
+      !ctrlOrMeta &&
+      !e.altKey &&
+      (e.key === 'Enter' || (!e.shiftKey && key === 'r'))
+    ) {
+      if (e.type === 'keydown' && !e.repeat) {
+        e.preventDefault();
+        emit('request-reconnect', props.tab.tabId);
+      }
+      return false;
+    }
+
+    // Smart Ctrl+R: when disconnected let global handler reconnect; when connected pass \x12 (bash reverse-i-search)
+    if (ctrlOrMeta && !e.altKey && !e.shiftKey && key === 'r') {
+      if (props.tab.state === 'closed' || props.tab.state === 'error') {
+        return false;
+      }
+      return true;
     }
 
     // Smart Ctrl+C: copy selection when present, otherwise pass SIGINT (\x03)

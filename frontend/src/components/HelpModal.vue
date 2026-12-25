@@ -86,6 +86,14 @@
                 <td>快速切换当前焦点分屏中的第 1 ~ 9 个标签页</td>
               </tr>
               <tr>
+                <td><code>Alt+R</code></td>
+                <td>重新连接当前焦点分屏中的激活终端标签页（无论当前是否已断开）</td>
+              </tr>
+              <tr>
+                <td><code>Enter</code> / <code>R</code> / <code>Ctrl+R</code>（断开态）</td>
+                <td>当前终端已断开或报错时一键原位重连；在线状态下按 <code>Ctrl+R</code> 防误刷新页面且保留 Linux 历史命令搜索（刷新网页请按 <code>F5</code>）</td>
+              </tr>
+              <tr>
                 <td><code>Alt+W</code></td>
                 <td>关闭当前焦点分屏中正在查看的标签页</td>
               </tr>

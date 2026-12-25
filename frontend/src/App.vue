@@ -550,15 +550,20 @@ async function issueTicketForTab(tab: OpenTerminalTab): Promise<string> {
   throw new Error('Missing connection source for tab');
 }
 
+const reconnectingTabs = new Set<string>();
+
 async function reconnectTab(tabId: string) {
   const tab = openTabs.value.find((t) => t.tabId === tabId);
-  if (!tab) return;
+  if (!tab || reconnectingTabs.has(tabId)) return;
+  reconnectingTabs.add(tabId);
   try {
     const ticket = await issueTicketForTab(tab);
     tab.ticket = ticket;
     terminalStageRef.value?.reconnectTabWithTicket(tabId, ticket);
   } catch (err) {
     bannerError.value = err instanceof ApiError ? err.message : '重连申请票据失败';
+  } finally {
+    reconnectingTabs.delete(tabId);
   }
 }
 
@@ -682,10 +687,54 @@ function selectAllMultiExec(checked: boolean) {
   }
 }
 
+function hasOpenModal(): boolean {
+  return Boolean(
+    showSessionModal.value ||
+      showQuickConnect.value ||
+      showImportExport.value ||
+      showAudit.value ||
+      showSettings.value ||
+      showAccount.value ||
+      showHelp.value ||
+      dialogState.value,
+  );
+}
+
+function getFocusedActiveTab(): OpenTerminalTab | undefined {
+  const maxPanes = splitMode.value === '2x2' ? 4 : splitMode.value === '1x1' ? 1 : 2;
+  const paneIdx = focusedPane.value < maxPanes ? focusedPane.value : 0;
+  const paneTabs = openTabs.value.filter((t) => (t.paneIndex < maxPanes ? t.paneIndex : 0) === paneIdx);
+  const activeId = activeTabByPane[paneIdx] || paneTabs[0]?.tabId;
+  return activeId ? paneTabs.find((t) => t.tabId === activeId) : undefined;
+}
+
 function handleGlobalKeydown(e: KeyboardEvent) {
   if (!currentUser.value) return;
   const key = e.key.toLowerCase();
   const ctrlOrMeta = e.ctrlKey || e.metaKey;
+
+  // Smart Ctrl+R when terminal tabs exist: prevent accidental browser reload;
+  // if active tab is disconnected, reconnect it immediately; if connected & inside terminal, allow bash \x12.
+  if (ctrlOrMeta && !e.altKey && !e.shiftKey && key === 'r' && openTabs.value.length > 0 && !hasOpenModal()) {
+    e.preventDefault();
+    const activeTab = getFocusedActiveTab();
+    if (activeTab && (activeTab.state === 'closed' || activeTab.state === 'error')) {
+      e.stopPropagation();
+      if (!e.repeat) {
+        void reconnectTab(activeTab.tabId);
+      }
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    const inTerminal = Boolean(target?.closest('.terminal-instance'));
+    if (!inTerminal) {
+      e.stopPropagation();
+      if (!e.repeat) {
+        terminalStageRef.value?.showHudNotice('当前会话在线（强制重连请按 Alt+R，刷新页面请按 F5）');
+      }
+    }
+    return;
+  }
 
   if (
     ctrlOrMeta &&
@@ -757,6 +806,16 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   const maxPanes = splitMode.value === '2x2' ? 4 : splitMode.value === '1x1' ? 1 : 2;
   const paneIdx = focusedPane.value < maxPanes ? focusedPane.value : 0;
   const paneTabs = openTabs.value.filter((t) => (t.paneIndex < maxPanes ? t.paneIndex : 0) === paneIdx);
+
+  if (key === 'r') {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) {
+      const activeId = activeTabByPane[paneIdx] || paneTabs[0]?.tabId;
+      if (activeId) void reconnectTab(activeId);
+    }
+    return;
+  }
 
   if (key === 'w') {
     e.preventDefault();
